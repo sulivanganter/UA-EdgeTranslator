@@ -14,15 +14,15 @@
 
   <ItemGroup>
 	<!-- OPC UA SDK -->
-	<PackageVersion Include="OPCFoundation.NetStandard.Opc.Ua" Version="1.5.378.145" />
-	<PackageVersion Include="OPCFoundation.NetStandard.Opc.Ua.Client.ComplexTypes" Version="1.5.378.145" />
+	<PackageVersion Include="OPCFoundation.NetStandard.Opc.Ua" Version="1.5.378.156" />
+	<PackageVersion Include="OPCFoundation.NetStandard.Opc.Ua.Client.ComplexTypes" Version="1.5.378.156" />
 
 	<!-- Logging -->
-	<PackageVersion Include="Serilog" Version="4.3.1" />
+	<PackageVersion Include="Serilog" Version="4.4.0" />
 	<PackageVersion Include="Serilog.Extensions.Logging" Version="10.0.0" />
 	<PackageVersion Include="Serilog.Sinks.Console" Version="6.1.1" />
 	<PackageVersion Include="Serilog.Sinks.File" Version="7.0.0" />
-	<PackageVersion Include="log4net" Version="3.3.1" />
+	<PackageVersion Include="log4net" Version="3.3.2" />
 
 	<!-- Serialization -->
 	<PackageVersion Include="Newtonsoft.Json" Version="13.0.4" />
@@ -51,7 +51,7 @@
 	<PackageVersion Include="Sharp7" Version="1.1.84" />
 
 	<!-- Test infrastructure -->
-	<PackageVersion Include="Microsoft.NET.Test.Sdk" Version="18.5.1" />
+	<PackageVersion Include="Microsoft.NET.Test.Sdk" Version="18.7.0" />
 	<PackageVersion Include="xunit" Version="2.9.3" />
 	<PackageVersion Include="xunit.runner.visualstudio" Version="3.1.5" />
 	<PackageVersion Include="coverlet.collector" Version="10.0.1" />

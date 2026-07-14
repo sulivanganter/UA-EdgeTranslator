@@ -7,6 +7,27 @@
 [![Docker](https://github.com/OPCFoundation/UA-EdgeTranslator/actions/workflows/docker-publish.yml/badge.svg?branch=main)](https://github.com/OPCFoundation/UA-EdgeTranslator/actions/workflows/docker-publish.yml)
 [![Build & Push Driver Pack Image](https://github.com/OPCFoundation/UA-EdgeTranslator/actions/workflows/driver-pack.yml/badge.svg?branch=main)](https://github.com/OPCFoundation/UA-EdgeTranslator/actions/workflows/driver-pack.yml)
 
+## Table of Contents
+
+- [Introduction](#introduction)
+- [How It Works](#how-it-works)
+- [Star History](#star-history)
+- [Supported Southbound Asset Interfaces (Protocol Drivers)](#supported-southbound-asset-interfaces-protocol-drivers)
+- [Installation](#installation)
+- [Running UA Edge Translator from a Docker environment](#running-ua-edge-translator-from-a-docker-environment)
+- [Running UA Edge Translator from a Kubernetes environment](#running-ua-edge-translator-from-a-kubernetes-environment)
+- [Running UA Edge Translator from Azure IoT Edge/Hub](#running-ua-edge-translator-from-azure-iot-edgehub)
+- [Mandatory Environment Variables](#mandatory-environment-variables)
+- [Optional Environment Variables](#optional-environment-variables)
+- [Provisioning](#provisioning)
+- [Operation](#operation)
+- [Diagnostics Dashboard (Web UI)](#diagnostics-dashboard-web-ui)
+- [How to build your own Protocol Driver](#how-to-build-your-own-protocol-driver)
+- [Protocol driver allow-list (trust manifest)](#protocol-driver-allow-list-trust-manifest)
+- [Generating WoT Thing Descriptions from PLC Engineering Tools](#generating-wot-thing-descriptions-from-plc-engineering-tools)
+- [Generating a Thing Description for a Fixed-Function Asset](#generating-a-thing-description-for-a-fixed-function-asset)
+- [Threat Model and Security Considerations](#threat-model-and-security-considerations)
+
 ## Introduction
 
 An standards-based and containerized industrial connectivity edge application translating from many proprietary protocols to [OPC UA](https://opcfoundation.org/) leveraging the [W3C Web of Things (WoT)](https://www.w3.org/WoT/) thing descriptions via the [WoT-Connectivity specification](https://reference.opcfoundation.org/WoT/v100/docs/), version 1.02. Data transformation into OPC UA [Companion Specs](https://opcfoundation.org/about/opc-technologies/opc-ua/ua-companion-specifications/) is also supported. Thing Descriptions can be easily edited using the [Eclipse Foundation's edi{TD}or](https://eclipse-editdor.github.io/editdor/), or automatically generated using AI. UA Edge Translator runs on both ARM and X64 architectures, it runs on both Windows and Linux and it runs in both Docker and Kubernetes environments.
@@ -19,9 +40,9 @@ UA Edge Translator solves the common "brownfield" use case of connecting dispara
 
 <a href="https://www.star-history.com/?repos=OPCFoundation%2FUA-EdgeTranslator&type=date&legend=top-left">
  <picture>
-   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=OPCFoundation/UA-EdgeTranslator&type=date&theme=dark&legend=top-left" />
-   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=OPCFoundation/UA-EdgeTranslator&type=date&legend=top-left" />
-   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=OPCFoundation/UA-EdgeTranslator&type=date&legend=top-left" />
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=OPCFoundation/UA-EdgeTranslator&type=date&theme=dark&legend=top-left&sealed_token=i9LpD90-foEgyzYnbV43h33tLhc4YMyrT5zaOS1RaW324gV5NDwdzHjC1gRL_0HKRUbMZT52y2EgpOoiMhfaxFnLm406LAqdf_jBEFC2PG7-RQxuaiITzw" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=OPCFoundation/UA-EdgeTranslator&type=date&legend=top-left&sealed_token=i9LpD90-foEgyzYnbV43h33tLhc4YMyrT5zaOS1RaW324gV5NDwdzHjC1gRL_0HKRUbMZT52y2EgpOoiMhfaxFnLm406LAqdf_jBEFC2PG7-RQxuaiITzw" />
+   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=OPCFoundation/UA-EdgeTranslator&type=date&legend=top-left&sealed_token=i9LpD90-foEgyzYnbV43h33tLhc4YMyrT5zaOS1RaW324gV5NDwdzHjC1gRL_0HKRUbMZT52y2EgpOoiMhfaxFnLm406LAqdf_jBEFC2PG7-RQxuaiITzw" />
  </picture>
 </a>
 
@@ -99,8 +120,27 @@ Client certificates need to be manually moved from the /pki/rejected/certs folde
 
 ## Running UA Edge Translator from a Kubernetes environment
 
-A ready-to-use Kubernetes deployment manifest is provided in this repository: [UA-EdgeTranslator.yaml](UA-EdgeTranslator.yaml). It creates a dedicated `ua-edgetranslator-namespace`, deploys UA Edge Translator with an init container that copies the protocol drivers from the driver-pack image into a shared volume, and exposes the OPC UA, LoRaWAN and OCPP ports via a `LoadBalancer` service.
+The recommended way to deploy UA Edge Translator on Kubernetes is the official Helm chart under [deploy/helm/ua-edgetranslator](deploy/helm/ua-edgetranslator/). It renders the same resource set as the manifest below, but parameterises the namespace, images, credentials, persistence, service exposure, security context, driver-pack rollout, RBAC and NetworkPolicy — so non-trivial deployments no longer need to fork the manifest. By default it uses a `ClusterIP` service exposing only the OPC UA port and `PersistentVolumeClaim` persistence.
 
+Provision the OPC UA credentials `Secret` out-of-band, then install the chart from the OCI registry:
+
+```
+kubectl create namespace ua-edgetranslator
+kubectl -n ua-edgetranslator create secret generic ua-edgetranslator-credentials \
+    --from-literal=OPCUA_USERNAME='<username>' \
+    --from-literal=OPCUA_PASSWORD='<password>'
+
+helm install ua-edgetranslator \
+    oci://ghcr.io/opcfoundation/charts/ua-edgetranslator \
+    --namespace ua-edgetranslator \
+    --set credentials.existingSecret=ua-edgetranslator-credentials
+```
+
+See the [chart README](deploy/helm/ua-edgetranslator/README.md) for provisioning the credentials `Secret`, pinning driver-pack allow-list `ConfigMap`s, RBAC, persistence options, the full values reference, and a migration guide from the manifest.
+
+### Kubernetes manifest file
+
+A single-file Kubernetes manifest is also provided: [UA-EdgeTranslator.yaml](UA-EdgeTranslator.yaml). It creates a dedicated `ua-edgetranslator-namespace`, deploys UA Edge Translator with an init container that copies the protocol drivers from the driver-pack image into a shared volume, and exposes the OPC UA, LoRaWAN and OCPP ports via a `LoadBalancer` service.
 Apply it to your cluster directly from this repository with:
 
 ```
@@ -202,7 +242,7 @@ Alternatively, OPC Publisher exposes IoT Hub direct methods (`PublishNodes_V1`, 
 * Because the images on `ghcr.io/opcfoundation` and `mcr.microsoft.com` are public, no `registryCredentials` entry is required. If you mirror them into [Azure Container Registry](https://learn.microsoft.com/azure/container-registry/) or another private registry, add the credentials under `$edgeAgent → settings → registryCredentials`.
 * The same caveats that apply to the Docker deployment apply here too — see the notes at the top of the README about BACNet, Matter, Rockwell discovery and Modbus RTU, which all require `--network=host` (which IoT Edge does not expose by default) or device pass-through. To enable host networking for those protocols, add `"NetworkMode": "host"` to the module's `createOptions.HostConfig`.
 * The OPC Publisher command line in the manifest uses `--aa` (auto-accept untrusted certificates) for ease of first-time setup. **Remove `--aa` for production** and instead exchange certificates manually between OPC Publisher (`opcpublisher-pki`) and UA Edge Translator (`uaedgetranslator-pki`).
-* The manifest sets `IGNORE_PROVISIONING_MODE=1` on the `uaedgetranslator` module because OPC Publisher does **not** support the OPC UA GDS Server Push provisioning mechanism, so it cannot inject an issuer certificate to take UA Edge Translator out of provisioning mode. Without this flag, OPC Publisher would be unable to browse or subscribe to the WoT-Connectivity-related OPC UA nodes. **Remove `IGNORE_PROVISIONING_MODE` for production** if you have another way to provision UA Edge Translator (e.g. manually copying an issuer certificate into the `uaedgetranslator-pki` volume at `issuer/certs`).
+* The manifest sets `IGNORE_PROVISIONING_MODE=1` on the `uaedgetranslator` module because OPC Publisher does **not** support the OPC UA GDS Server Push provisioning mechanism, so it cannot inject an issuer certificate to take UA Edge Translator out of provisioning mode. Without this flag, OPC Publisher would be unable to browse or subscribe to the WoT-Connectivity-related OPC UA nodes. Note that with this flag set, OPC Publisher's client certificate is **not** auto-accepted (see [Provisioning mode, `IGNORE_PROVISIONING_MODE` and client-certificate trust](#provisioning-mode-ignore_provisioning_mode-and-client-certificate-trust)): on first connection it lands in the `uaedgetranslator-pki` `rejected/certs` store and must be trusted once — move it to `trusted/certs` (manually or with the **Trust** button on the [Certificates dashboard](#certificates-certificates)). **Remove `IGNORE_PROVISIONING_MODE` for production** if you have another way to provision UA Edge Translator (e.g. manually copying an issuer certificate into the `uaedgetranslator-pki` volume at `issuer/certs`).
 
 ## Mandatory Environment Variables
 
@@ -218,7 +258,7 @@ Alternatively, OPC Publisher exposes IoT Hub direct methods (`PublishNodes_V1`, 
 * `OPCUA_CLIENT_USERNAME` - OPC UA client username to connect to an OPC UA asset.
 * `OPCUA_CLIENT_PASSWORD` - OPC UA client password to connect to an OPC UA asset.
 * `DISABLE_ASSET_CONNECTION_TEST` - Set to `1` to disable the connection test when mapping an asset to OPC UA.
-* `IGNORE_PROVISIONING_MODE` - Set to `1` to ignore provisioning mode and allow access to WoT-Connectivity-related OPC UA nodes in the address space.
+* `IGNORE_PROVISIONING_MODE` - Set to `1` to ignore provisioning mode and allow access to WoT-Connectivity-related OPC UA nodes in the address space. This also takes manual control of client-certificate trust: while the issuer store is empty, untrusted client certificates are **rejected** (not auto-accepted) and must be trusted manually. See [Provisioning mode, `IGNORE_PROVISIONING_MODE` and client-certificate trust](#provisioning-mode-ignore_provisioning_mode-and-client-certificate-trust).
 * `OPC_UA_GDS_ENDPOINT_URL` - The endpoint URL of an OPC UA Global Discovery Server on the network, which will then be used during network discovery.
 * `DISABLE_TLS` - Set to `1` to turn off TLS for OCPP and LoRaWAN connections.
 * `LICENSE_KEY` - Activation key required by the OPC UA `License` write method. If unset, license activation requests are rejected with `BadNotSupported`. The configured value is compared in constant time against the value written by the OPC UA client.
@@ -230,7 +270,25 @@ Alternatively, OPC Publisher exposes IoT Hub direct methods (`PublishNodes_V1`, 
 * REDFISH_PASSWORD - Password for authentication to Redfish assets.
 
 ## Provisioning
-UA Edge Translator supports provisioning via GDS Server Push functionality as described in part 12 of the OPC UA specification. Until an issuer certificate is provided in the issuer certificate store of UA Edge Translator, it is in provisioning mode and access to the WoT-Connectivity-related OPC UA nodes in its address space is restricted. An issuer certificate can be provided as part of the GDS Server Push mechanism or by manually copying a certificate into the issuer certificate store found in the /app/pki/issuer/certs directory. During provisioning, all client certificates are auto-approved by UA Edge Translator, but afterwards they need to be manually trusted by copying them from the rejected certificate store to the trusted certificate store, unless of course the certificates were already trusted (for example because they were provided by the GDS Server Push mechanism). These stores can also be found in the /app/pki/ folder.
+UA Edge Translator supports provisioning via GDS Server Push functionality as described in part 12 of the OPC UA specification. Until an issuer certificate is provided in the issuer certificate store of UA Edge Translator, it is in provisioning mode and **access to the WoT-Connectivity-related OPC UA nodes and mapped asset tags in its address space is restricted**. An issuer certificate can be provided as part of the GDS Server Push mechanism or by manually copying a certificate into the issuer certificate store found in the /app/pki/issuer/certs directory. During provisioning, all client certificates are auto-accepted by UA Edge Translator, but afterwards they need to be manually trusted by copying them from the rejected certificate store to the trusted certificate store (or with the **Trust** button on the [Certificates dashboard](#certificates-certificates)), unless of course the certificates were already trusted (for example because they were provided by the GDS Server Push mechanism). These stores can also be found in the /app/pki/ folder.
+
+### Understanding provisioning mode, `IGNORE_PROVISIONING_MODE` and client-certificate trust
+
+Two independent inputs determine the server's behaviour: whether the **issuer certificate store** (`pki/issuer/certs`) is empty, and whether the **`IGNORE_PROVISIONING_MODE`** environment variable is set. They control two separate things — **asset-tag access** (whether OPC UA clients can read/write mapped tags) and **untrusted client-certificate handling** (whether a client whose certificate is not yet trusted is accepted or rejected):
+
+| Issuer certs present | `IGNORE_PROVISIONING_MODE` | Asset-tag access | Untrusted client certificates |
+| --- | --- | --- | --- |
+| No (empty store) | unset | **Blocked** | **Auto-accepted** so a GDS can push the first issuer/trust list |
+| No (empty store) | set (`1`) | **Allowed** | **Rejected** - OPC UA validates against the trusted store and the CRL |
+| Yes | unset | **Allowed** | **Rejected** - OPC UA validates against the trusted/issuer stores and the CRL |
+| Yes | set (`1`) | **Allowed** | **Rejected** - OPC UA validates against the trusted/issuer stores and the CRL |
+
+Key points:
+
+* Setting `IGNORE_PROVISIONING_MODE=1` means **"I am taking manual control of trust."** It unblocks asset-tag access *and* turns off the provisioning-mode auto-accept of untrusted client certificates, so the server is never simultaneously wide open to every client and serving tags. This is a security hardening change from earlier versions of UA Edge Translator, where the override unblocked tag access while leaving every client auto-accepted.
+* When an untrusted client is rejected, its certificate is placed in `pki/rejected/certs`. Trust it by moving it to `pki/trusted/certs` — either manually, or with the **Trust** button on the [Certificates dashboard](#certificates-certificates). The running server picks up the change on the next connection attempt; no restart is required.
+* Once any issuer certificate is present, untrusted clients are always rejected regardless of the override; trust is then governed by the on-disk trusted/issuer stores and their CRLs (the SDK's Part 12 validation), with `AutoAcceptUntrustedCertificates` left `false` in the configuration (the default).
+
 
 ## Operation
 
@@ -249,6 +307,52 @@ Asset names supplied to `CreateAsset` / `CreateAssetForEndpoint`, the `name` fie
 * not contain path separators or relative-path segments (`..`, `/`, `\`, etc.).
 
 Names that don't satisfy these rules are rejected with `BadInvalidArgument` and logged. The restriction prevents a client from writing outside `settings/` or hijacking another asset's polling state through a path-traversal name.
+
+## Diagnostics Dashboard (Web UI)
+
+Alongside the OPC UA control/data plane, UA Edge Translator hosts a lightweight, **web dashboard** for observing a running instance at a glance and for performing basic management tasks. It is a Blazor Server application bundled with the server and started automatically, served over HTTP on the **fixed port `8081`**, separately from the OPC UA endpoint (`opc.tcp://<host>:4840`). Pages refresh automatically and always reflect live state.
+
+> **Accessing the dashboard:** open `http://localhost:8081`. When running in Docker with the default bridge networking, publish the port by adding `-p 8081:8081` to your `docker run` command; with `--network=host` it is reachable directly on the host. The port is declared via `EXPOSE 8081` in the [Dockerfile](UAServer/Dockerfile).
+>
+> The dashboard is unauthenticated HTTP intended for local/operator diagnostics — do not expose port `8081` directly to untrusted networks.
+
+The UI provides the following sections:
+
+### Overview (`/`)
+
+A live summary of the host: headline counters for connected vs. configured devices, loaded WoT files, available protocol drivers and current memory usage (working set), together with the application identity (name, Application/Product URIs, version, .NET runtime, host name and uptime) and the configured OPC UA server endpoints. A banner appears while the server is in [provisioning mode](#provisioning).
+
+![UA Edge Translator — Overview page](docs/screenshots/diagnostics-overview.png)
+
+### OPC UA Settings (`/opcua`)
+
+The effective server configuration as resolved by the OPC UA stack: endpoints, enabled security policies and user-token policies, session limits, transport quotas, and security settings (auto-accept untrusted certificates, SHA-1 policy, minimum certificate key size, application certificate subject).
+
+![UA Edge Translator — OPC UA Settings page](docs/screenshots/diagnostics-opcua-settings.png)
+
+### Connected Devices (`/devices`)
+
+The southbound asset connection status — one row per onboarded asset, showing its name, detected protocol, remote endpoint, mapped tag count and a connected/disconnected status pill.
+
+![UA Edge Translator — Connected Devices page](docs/screenshots/diagnostics-devices.png)
+
+### Protocol Drivers (`/drivers`)
+
+The loaded southbound protocol drivers — one row per registered driver, showing its URI scheme, WoT binding URI, owning assembly and version. Drivers are discovered as DLLs from the `drivers/` folder at startup.
+
+![UA Edge Translator — Protocol Drivers page](docs/screenshots/diagnostics-protocol-drivers.png)
+
+### WoT Files (`/wot`)
+
+The loaded Thing Descriptions. The left pane lists every `*.jsonld` file in `settings/`; selecting one shows its parsed summary (name, description, base URI, property and action counts, size and last-modified time) and the document itself in either a collapsible **Tree** view — the `properties`, `actions` and `events` maps are expanded one level by default so each affordance is visible, while everything else starts collapsed — or a **Raw** JSON-LD view. An **Import WoT File** button in the page header opens a file picker and onboards the chosen Thing Description into the running server: it is parsed, its asset and address-space nodes are created, and the file is saved to `settings/` so it persists across restarts and appears in the list. The selected file also has a **Delete** button that unloads its asset — removing the OPC UA nodes, disconnecting the southbound driver and pruning its mapped tags — and deletes the `*.jsonld` file from `settings/`. Both actions reuse the same onboarding/teardown code paths as the OPC UA control interface, and the list refreshes automatically.
+
+![UA Edge Translator — WoT Files page](docs/screenshots/diagnostics-wot-files.png)
+
+### Certificates (`/certificates`)
+
+The OPC UA application certificate(s) and trust lists: per-certificate details (subject, issuer, validity period, signature algorithm, key size, serial number and thumbprint) plus the trusted-peer, issuer and rejected stores with their counts and on-disk paths. A banner appears while in provisioning mode. Each rejected certificate has a **Trust** button that moves it from `pki/rejected/certs` to `pki/trusted/certs`, so an untrusted client can be trusted from the dashboard without touching the filesystem; the running server honours the change on the next connection attempt. Conversely, each trusted-peer certificate has a **Delete** button that removes it from `pki/trusted/certs`, revoking that client's trust directly from the dashboard — the change is likewise picked up on the next connection attempt.
+
+![UA Edge Translator — Certificates page](docs/screenshots/diagnostics-certificates.png)
 
 ## How to build your own Protocol Driver
 
@@ -409,7 +513,7 @@ The tool scans its **current working directory**, processes every recognised fil
 
 ### Building the UA-WoTGenerator Tool
 
-`UA-WoTGenerator` targets `net8.0-windows` / x64 because the Siemens TIA Openness API is x64‑only. The other importers also run on the same build.
+`UA-WoTGenerator` multi-targets `net48` (.NET Framework 4.8) and `net10.0`, x64 only. The `net48` build is what loads the Siemens TIA Openness API (Openness is x64-only and ships as .NET Framework assemblies); the `net10.0` build is used by the other importers (AutomationML, Beckhoff TMC, Rockwell CSV, Modbus CSV, OPC UA NodeSet2, AAS).
 
 ```powershell
 cd UA-EdgeTranslator
@@ -420,8 +524,10 @@ Run UA-WoTGenerator from any directory containing input files:
 
 ```powershell
 cd <folder containing your engineering exports>
-& "<repo>\UA-WoTGenerator\bin\x64\Release\net8.0-windows\UA-WoTGenerator.exe"
+& "<repo>\UA-WoTGenerator\bin\x64\Release\net48\UA-WoTGenerator.exe"
 ```
+
+> Use the `net48` output for Siemens TIA projects (Openness requires .NET Framework). Use `net10.0` for the other importers if you prefer a modern runtime.
 
 Each generated `*.td.jsonld` can then be uploaded to UA Edge Translator via the OPC UA File API exposed under the asset node, or copied into `/app/settings` for it to be picked up at start‑up (after replacing the `{{...}}` placeholders with the real values for your asset).
 
@@ -488,6 +594,53 @@ dotnet build UA-WoTGenerator\UA-WoTGenerator.csproj `
 
 The Openness assemblies are referenced from the local TIA install with `<Private>false</Private>` and **never copied** into the output (Siemens forbids redistribution). At runtime the tool resolves them from the same install path; override with the `SIEMENS_TIA_PATH` environment variable if needed.
 
+#### Password-protected projects (TIA Project User Management)
+
+If the TIA project has **Project User Management** (UMAC) enabled, the importer needs valid credentials to open it — there is no way to remove the password once it has been set. Two paths are supported, and the importer picks one based on whether explicit credentials are supplied:
+
+- If `SIEMENS_TIA_USERNAME` and `SIEMENS_TIA_PASSWORD` are both set, the importer goes straight to **Option 2** below and never attempts to attach to a running TIA Portal session. TIA Openness has no API to push UMAC credentials onto an already-attached interactive session (the UMAC callback fires only from the `Projects.Open(FileInfo, UmacDelegate)` overload), so attaching would silently inherit whatever authentication state the UI session happens to be in and the supplied credentials would be ignored.
+- If the environment variables are unset (or empty), the importer first tries **Option 1** (attach), and falls back to **Option 2** without credentials if no running TIA process has the project open. For projects without User Management this is exactly the legacy behavior.
+
+##### Option 1 (recommended when you don't want to script credentials): attach to a running TIA Portal session
+
+The importer calls `TiaPortal.GetProcesses()` and looks for a TIA Portal instance that already has the target project file open. If one is found, it attaches to that session via `TiaPortalProcess.Attach()` (the version-portable entry point exposed by every supported Openness build from V15.1 onwards) and reuses the already-loaded `Project`. Because the user has already authenticated against UMAC interactively in the TIA UI, Openness **never invokes the credential callback**, so this path works even on Openness builds (e.g. TIA V15.1 / V16) that don't expose the UMAC-aware `Projects.Open(FileInfo, UmacDelegate)` overload required by Option 2 at all.
+
+Workflow:
+
+1. Launch TIA Portal interactively.
+2. Open the protected project and log in at the UMAC prompt when TIA asks.
+3. Leave TIA running and start the UA-WoTGenerator tool (with `SIEMENS_TIA_USERNAME` / `SIEMENS_TIA_PASSWORD` **unset**, otherwise the importer will skip attach and go to Option 2). Look for this line in the console output:
+
+   ```
+   Attaching to running TIA Portal process (PID …) that already has the project open.
+   ```
+
+4. The importer reuses your authenticated session and does **not** close the project or dispose the TIA instance when it finishes, so your editor session is left intact.
+
+If you see the message
+
+```
+Attached to running TIA Portal session, but the project exposes no accessible PLC software.
+```
+
+then the interactive TIA user is not logged in to the UMAC-protected project (TIA hides protected nodes from Openness sessions that haven't authenticated). Log on via TIA (Project → 'Log on'), or close the project in TIA and re-run with `SIEMENS_TIA_USERNAME` / `SIEMENS_TIA_PASSWORD` set so the importer can open it headlessly with credentials.
+
+The Windows user running UA-WoTGenerator must still be a member of the **Siemens TIA Openness** group; that requirement is enforced by Siemens at attach time.
+
+##### Option 2: open headlessly with credentials from environment variables
+
+When `SIEMENS_TIA_USERNAME` / `SIEMENS_TIA_PASSWORD` are set, the importer launches a headless `TiaPortalMode.WithoutUserInterface` instance and opens the file itself, passing the credentials through the UMAC callback:
+
+```powershell
+$env:SIEMENS_TIA_USERNAME = "<user defined in the TIA project>"
+$env:SIEMENS_TIA_PASSWORD = "<password for that user>"
+.\UA-WoTGenerator.exe
+```
+
+The importer invokes the Openness `UmacDelegate` overload of `Projects.Open` and populates the credentials object handed back to it. Because the credentials API changed between Openness versions (V17..V20 expose `UmacUserCredentials` with `Name` + `Conceal(SecureString)`; V21+ exposes `UmacCredentials` with `Name` + `Type` + `SetPassword(SecureString)` on a split-assembly layout), the importer discovers the overload and its members reflectively at runtime — a single build therefore works against every supported Openness version without per-version build flags. When either variable is empty or missing the importer takes Option 1 above and (if no running TIA has the project open) falls back to the unprotected `Projects.Open(FileInfo)`, so leaving these variables unset is the right choice for projects without User Management.
+
+> **Note:** The UMAC-aware `Projects.Open(FileInfo, UmacDelegate)` overload was introduced in Openness V17 and is not present in V15.1 / V16. Because the importer discovers and invokes that overload reflectively, no per-version build flag is required — the same binary adapts at runtime to whichever Openness version is installed. When the resolved Openness build does not expose the overload (TIA V15.1 / V16) the headless code path prints a warning, ignores `SIEMENS_TIA_USERNAME` / `SIEMENS_TIA_PASSWORD`, and falls back to the unauthenticated `Projects.Open(FileInfo)`. On TIA V15.1 / V16, Option 1 above is therefore the only working route for UMAC-protected projects — leave the environment variables unset, open the project in TIA first, log in, and let the importer attach to that session.
+
 #### Running the UA-WoTGenerator tool
 
 1. Copy the **entire contents** of the TIA project folder (e.g. the files and folders containing the e.g. *.ap21 file) into the folder `<repo root>\UA-WoTGenerator\bin\x64\Release\net48\`, so the path to the project file is `<repo root>\UA-WoTGenerator\bin\x64\Release\net48\<projectName>.ap21`, for example.
@@ -498,11 +651,11 @@ The Openness assemblies are referenced from the local TIA install with `<Private
    .\UA-WoTGenerator.exe
    ```
 
-3. For every PLC in the project, the tool emits `<projectName>_<plcName>.td.jsonld` containing one Property per leaf data block member, addressed by `S7DBNumber`, `S7Start`, `S7Pos`, `S7Size` and `S7MaxLen`. The PLC's IPv4 address (read from the PROFINET interface) is baked into the `base` field as `s7://<ip>:0:1`.
+3. For every PLC in the project, the tool emits `<projectName>_<plcName>.td.jsonld` containing one Property per leaf data block member, addressed by `s7:dbnumber`, `s7:start`, `s7:pos`, `s7:size` and `s7:maxlen` on the per-property `S7Form`. The PLC's IPv4 address (read from the PROFINET interface) and the CPU's rack are baked into the `base` field as `s7://<ip>:<rack>` (typically `s7://<ip>:0` for S7-1200 / S7-1500, since the runtime `SiemensProtocolDriver` interprets the URL's port component as the rack and assumes slot 0 for those CPUs).
 
 > Files with extensions `.ap15_1`, `.ap16`, `.ap17`, `.ap18`, `.ap19`, `.ap20` and `.ap21` are all recognised; pick the one that matches your installed TIA version.
 
-## Generating a Thing Description for a Fixed‑Function Asset
+## Generating a Thing Description for a Fixed-Function Asset
 
 Many industrial assets — power meters, drives, gateways, sensors, scanners, RFID readers, soft starters, IO‑Link masters, weighing terminals, etc. — are *fixed‑function*: their data model is hard‑wired by the vendor and shipped as a Modbus / EtherNet/IP / S7 / HTTP register or object map in the user manual. There is no engineering project to export, so the two practical paths to a Thing Description are:
 

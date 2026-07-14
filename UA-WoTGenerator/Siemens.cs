@@ -6,6 +6,7 @@ namespace Opc.Ua.Edge.Translator.Tools
     using System.Collections.Generic;
     using System.IO;
     using System.Reflection;
+    using System.Security;
     using System.Xml.Linq;
     using Property = Models.Property;
 
@@ -141,18 +142,128 @@ namespace Opc.Ua.Edge.Translator.Tools
 #if SIEMENS_ENGINEERING
             Console.WriteLine($"Opening TIA Portal project: {filename}");
 
-            TiaPortal tia = new TiaPortal(TiaPortalMode.WithoutUserInterface);
-            Project project;
-            try
+            // Precedence: when SIEMENS_TIA_USERNAME / SIEMENS_TIA_PASSWORD are
+            // explicitly set, we skip the attach-to-running-TIA path and go
+            // straight to the headless UMAC-aware open below. TIA Openness has
+            // no API to push UMAC credentials onto an already-attached
+            // interactive session (the UMAC callback fires only from the
+            // Projects.Open(FileInfo, UmacDelegate) overload), so attaching
+            // would silently inherit whatever authentication state the UI
+            // session happens to be in and the supplied credentials would be
+            // ignored.
+            //
+            // Otherwise (no explicit credentials): attach to an already-running
+            // TIA Portal instance that has this project open. When TIA is
+            // launched interactively and the user has logged in to the
+            // (UMAC-protected) project, that session has already passed
+            // authentication; attaching via TiaPortal.GetProcesses() therefore
+            // never triggers the UMAC callback. This is the most reliable
+            // route for any UMAC-protected project when credentials are not
+            // available, and the only one that works on older Openness builds
+            // (V15.1 / V16) that do not expose a UMAC-aware Projects.Open
+            // overload at all.
+            //
+            // Fallback path: if no running TIA process has the project open
+            // (or explicit credentials were supplied above), we spin up a
+            // headless TIA instance and open the file ourselves. In that case
+            // the UMAC callback IS invoked for protected projects, and we
+            // read the credentials from:
+            //
+            //   SIEMENS_TIA_USERNAME = <user defined in the TIA project>
+            //   SIEMENS_TIA_PASSWORD = <password for that user>
+            //
+            // The UMAC-aware Projects.Open(FileInfo, UmacDelegate) overload
+            // and the credentials object it hands us differ across Openness
+            // versions: V17..V20 used UmacUserCredentials with a
+            // Conceal(SecureString) password setter, while V21+ ships a
+            // unified UmacCredentials class with SetPassword(SecureString)
+            // and a UmacUserType discriminator on a split-assembly layout.
+            // To keep this importer building and running against every
+            // supported version without per-version #if defines (and without
+            // needing the build machine's Openness install to match the
+            // target user's), the overload and the credentials members are
+            // discovered and invoked reflectively in TryOpenProjectWithUmac.
+            // When that helper returns null (V15.1 / V16, no such overload),
+            // we fall back to the unauthenticated Projects.Open(FileInfo);
+            // the only working route for a UMAC-protected project on those
+            // builds is then to open it in TIA first and let this importer
+            // attach to that session.
+            string umacUser = Environment.GetEnvironmentVariable("SIEMENS_TIA_USERNAME");
+            string umacPassword = Environment.GetEnvironmentVariable("SIEMENS_TIA_PASSWORD");
+            bool useUmac = !string.IsNullOrEmpty(umacUser) && !string.IsNullOrEmpty(umacPassword);
+
+            TiaPortal tia = null;
+            Project project = null;
+            bool attachedToExisting = false;
+
+            if (useUmac)
             {
-                project = tia.Projects.Open(new FileInfo(filename));
+                Console.WriteLine(
+                    "  SIEMENS_TIA_USERNAME is set; skipping attach-to-running-TIA so the " +
+                    "supplied UMAC credentials are honored by the headless open.");
             }
-            catch (Exception ex)
+            else
             {
-                Console.WriteLine($"Failed to open TIA project '{filename}': {ex.Message}");
-                return;
+                try
+                {
+                    (tia, project) = TryAttachToRunningTia(filename);
+                    attachedToExisting = (tia != null && project != null);
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine(
+                        $"  Could not enumerate running TIA Portal processes ({ex.Message}); " +
+                        "falling back to opening the project headlessly.");
+                    tia = null;
+                    project = null;
+                }
             }
 
+            if (!attachedToExisting)
+            {
+                tia = new TiaPortal(TiaPortalMode.WithoutUserInterface);
+                try
+                {
+                    FileInfo projectFile = new FileInfo(filename);
+                    if (useUmac)
+                    {
+                        Console.WriteLine($"  Authenticating as TIA user '{umacUser}'.");
+                        using (SecureString securePassword = ToSecureString(umacPassword))
+                        {
+                            project = TryOpenProjectWithUmac(tia, projectFile, umacUser, securePassword);
+                            if (project == null)
+                            {
+                                // No UMAC-aware Projects.Open(FileInfo, UmacDelegate)
+                                // overload on this Openness build (typically
+                                // TIA V15.1 / V16). Warn and fall back to the
+                                // unauthenticated open; for protected projects
+                                // the only working route is then to open the
+                                // file in TIA first so this importer can
+                                // attach to that session.
+                                Console.WriteLine(
+                                    "  SIEMENS_TIA_USERNAME/SIEMENS_TIA_PASSWORD are set, but the " +
+                                    "resolved TIA Openness build does not expose a UMAC-aware " +
+                                    "Projects.Open overload. Falling back to a non-authenticated " +
+                                    "open; if the project has User Management enabled, open it in " +
+                                    "TIA first so this importer can attach to that session.");
+                                project = tia.Projects.Open(projectFile);
+                            }
+                        }
+                    }
+                    else
+                    {
+                        project = tia.Projects.Open(projectFile);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"Failed to open TIA project '{filename}': {ex.Message}");
+                    tia.Dispose();
+                    return;
+                }
+            }
+
+            int plcCount = 0;
             try
             {
                 foreach (Device device in project.Devices)
@@ -162,6 +273,8 @@ namespace Opc.Ua.Edge.Translator.Tools
                     {
                         continue;
                     }
+
+                    plcCount++;
 
                     string ipAddress = TryGetIpAddress(device) ?? "{{address}}";
                     (int rack, int slot) = TryGetRackAndSlot(cpuItem);
@@ -227,8 +340,34 @@ namespace Opc.Ua.Edge.Translator.Tools
             }
             finally
             {
-                project.Close();
-                tia.Dispose();
+                // Only tear down the TIA session if we created it. When we
+                // attached to a running TIA instance, the user owns that
+                // session and closing/disposing it here would kill their
+                // editor.
+                if (!attachedToExisting)
+                {
+                    try { project?.Close(); } catch { /* ignore */ }
+                    try { tia?.Dispose(); } catch { /* ignore */ }
+                }
+            }
+
+            if (attachedToExisting && plcCount == 0)
+            {
+                // Symptom of a UMAC-protected project that the interactive
+                // TIA user has not logged into: Openness inherits the
+                // unauthenticated UI session, project.Devices enumerates but
+                // exposes no accessible PLC software. There is no Openness
+                // API to push credentials onto an already-attached session,
+                // so the only remedies are interactive login in TIA or a
+                // headless reopen with explicit credentials.
+                Console.WriteLine(
+                    "  Attached to running TIA Portal session, but the project exposes no " +
+                    "accessible PLC software. If this project has User Management enabled, the " +
+                    "interactive TIA user is likely not logged in to it (TIA hides UMAC-protected " +
+                    "nodes from Openness sessions that have not authenticated). Log on via TIA " +
+                    "(Project -> 'Log on'), or close the project in TIA and re-run with " +
+                    "SIEMENS_TIA_USERNAME / SIEMENS_TIA_PASSWORD set so this importer can open " +
+                    "it headlessly with credentials.");
             }
 #else
             Console.WriteLine(
@@ -306,6 +445,304 @@ namespace Opc.Ua.Edge.Translator.Tools
             {
                 return null;
             }
+        }
+
+        /// <summary>
+        /// Copies the given clear-text password into a fresh
+        /// <see cref="SecureString"/> so it can be handed to the TIA
+        /// Openness UMAC password setter — <c>UmacCredentials.SetPassword</c>
+        /// on V21+ or <c>UmacUserCredentials.Conceal</c> on V17..V20 —
+        /// invoked reflectively from <see cref="UmacCallback.Populate"/>.
+        /// The caller is responsible for disposing the returned instance.
+        /// </summary>
+        private static SecureString ToSecureString(string clearText)
+        {
+            SecureString secure = new SecureString();
+            if (!string.IsNullOrEmpty(clearText))
+            {
+                foreach (char c in clearText)
+                {
+                    secure.AppendChar(c);
+                }
+            }
+
+            secure.MakeReadOnly();
+            return secure;
+        }
+
+        /// <summary>
+        /// Opens a UMAC-protected TIA project via the
+        /// <c>Projects.Open(FileInfo, UmacDelegate)</c> overload, discovered
+        /// and invoked reflectively so the same source builds and runs
+        /// against every Openness version that exposes it (V17..V20 with
+        /// <c>UmacUserCredentials.Conceal</c>, V21+ with
+        /// <c>UmacCredentials.SetPassword</c>).
+        ///
+        /// Returns <c>null</c> when the resolved Openness build has no such
+        /// overload (typically TIA V15.1 / V16). Callers should then fall
+        /// back to the unauthenticated <c>Projects.Open(FileInfo)</c>
+        /// overload.
+        /// </summary>
+        private static Project TryOpenProjectWithUmac(
+            TiaPortal tia, FileInfo projectFile, string umacUser, SecureString securePassword)
+        {
+            object projects = tia.Projects;
+            MethodInfo openWithDelegate = projects.GetType()
+                .GetMethods(BindingFlags.Public | BindingFlags.Instance)
+                .FirstOrDefault(m =>
+                {
+                    if (m.Name != "Open")
+                    {
+                        return false;
+                    }
+
+                    ParameterInfo[] ps = m.GetParameters();
+                    return ps.Length == 2
+                        && ps[0].ParameterType == typeof(FileInfo)
+                        && typeof(Delegate).IsAssignableFrom(ps[1].ParameterType);
+                });
+
+            if (openWithDelegate == null)
+            {
+                return null;
+            }
+
+            Type umacDelegateType = openWithDelegate.GetParameters()[1].ParameterType;
+
+            // The CLR allows binding a method whose parameter is 'object' to
+            // a delegate whose parameter is any reference type
+            // (contravariance), so a single UmacCallback.Populate(object)
+            // works regardless of whether the resolved UmacDelegate is
+            // declared with UmacCredentials (V21+) or
+            // UmacUserCredentials / IUmacCredentials (V17..V20).
+            UmacCallback callback = new UmacCallback(umacUser, securePassword);
+            MethodInfo populate = typeof(UmacCallback).GetMethod(
+                nameof(UmacCallback.Populate),
+                BindingFlags.Public | BindingFlags.Instance);
+            Delegate umacDelegate = Delegate.CreateDelegate(umacDelegateType, callback, populate);
+
+            try
+            {
+                return (Project)openWithDelegate.Invoke(
+                    projects, new object[] { projectFile, umacDelegate });
+            }
+            catch (TargetInvocationException tie) when (tie.InnerException != null)
+            {
+                // Unwrap so the original TIA Openness exception surfaces to
+                // the caller's catch in Import().
+                throw tie.InnerException;
+            }
+        }
+
+        /// <summary>
+        /// Reflective populator for the UMAC credentials object that TIA
+        /// Openness hands to <see cref="TryOpenProjectWithUmac"/>'s
+        /// callback. Adapts to the concrete type at runtime so it works
+        /// against every Openness version: V17..V20 expose
+        /// <c>UmacUserCredentials</c> with a <c>Conceal(SecureString)</c>
+        /// password setter; V21+ exposes <c>UmacCredentials</c> with
+        /// <c>SetPassword(SecureString)</c> and a <c>UmacUserType</c>
+        /// discriminator (Project / Global).
+        /// </summary>
+        private sealed class UmacCallback
+        {
+            private readonly string _umacUser;
+            private readonly SecureString _securePassword;
+
+            public UmacCallback(string umacUser, SecureString securePassword)
+            {
+                _umacUser = umacUser;
+                _securePassword = securePassword;
+            }
+
+            public void Populate(object credentials)
+            {
+                if (credentials == null)
+                {
+                    Console.WriteLine(
+                        "  Warning: TIA invoked the UMAC callback without a " +
+                        "credentials object; open will likely fail.");
+                    return;
+                }
+
+                Type credentialsType = credentials.GetType();
+
+                PropertyInfo nameProp = credentialsType.GetProperty(
+                    "Name", BindingFlags.Public | BindingFlags.Instance);
+                MethodInfo passwordSetter =
+                    credentialsType.GetMethod("SetPassword", new[] { typeof(SecureString) })
+                    ?? credentialsType.GetMethod("Conceal", new[] { typeof(SecureString) });
+
+                if (nameProp == null || !nameProp.CanWrite || passwordSetter == null)
+                {
+                    Console.WriteLine(
+                        $"  Warning: UMAC credentials of type {credentialsType.FullName} do not " +
+                        "expose the expected Name and SetPassword/Conceal members; open will " +
+                        "likely fail. (This usually means TIA invoked the callback for an " +
+                        "application / auto-logon user, which this importer does not support.)");
+                    return;
+                }
+
+                nameProp.SetValue(credentials, _umacUser);
+
+                // V21+ added a UmacUserType discriminator. Default it to
+                // "Project" so we authenticate against the project's user
+                // management rather than a global / central UMC server. The
+                // property is absent on V17..V20, so we silently skip it
+                // there.
+                PropertyInfo typeProp = credentialsType.GetProperty(
+                    "Type", BindingFlags.Public | BindingFlags.Instance);
+                if (typeProp != null && typeProp.CanWrite && typeProp.PropertyType.IsEnum)
+                {
+                    string[] names = Enum.GetNames(typeProp.PropertyType);
+                    if (Array.IndexOf(names, "Project") >= 0)
+                    {
+                        typeProp.SetValue(
+                            credentials, Enum.Parse(typeProp.PropertyType, "Project"));
+                    }
+                }
+
+                passwordSetter.Invoke(credentials, new object[] { _securePassword });
+            }
+        }
+
+        /// <summary>
+        /// Looks for a running TIA Portal instance that already has
+        /// <paramref name="filename"/> open and attaches to it via the
+        /// <c>TiaPortal(TiaPortalProcess)</c> constructor. Returns
+        /// <c>(null, null)</c> when no such instance is found.
+        ///
+        /// Attaching to an interactive TIA session bypasses the UMAC
+        /// callback entirely: the user has already authenticated against
+        /// the project's User Management in the TIA UI, so Openness never
+        /// asks us for credentials. This is the only known workaround for
+        /// older Openness builds (e.g. TIA V15.1 / V16) that do not expose
+        /// a UMAC-aware <c>Projects.Open(FileInfo, UmacDelegate)</c>
+        /// overload at all.
+        /// </summary>
+        private static (TiaPortal tia, Project project) TryAttachToRunningTia(string filename)
+        {
+            IList<TiaPortalProcess> processes;
+            try
+            {
+                processes = TiaPortal.GetProcesses();
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"  TiaPortal.GetProcesses() failed: {ex.Message}");
+                return (null, null);
+            }
+
+            if (processes == null || processes.Count == 0)
+            {
+                return (null, null);
+            }
+
+            string targetFull;
+            try
+            {
+                targetFull = Path.GetFullPath(filename);
+            }
+            catch
+            {
+                targetFull = filename;
+            }
+
+            foreach (TiaPortalProcess tp in processes)
+            {
+                FileInfo openProject = null;
+                try
+                {
+                    openProject = tp.ProjectPath;
+                }
+                catch
+                {
+                    // Some TIA processes (e.g. one with no project loaded)
+                    // throw when ProjectPath is queried. Skip them.
+                    continue;
+                }
+
+                if (openProject == null)
+                {
+                    continue;
+                }
+
+                string openFull;
+                try
+                {
+                    openFull = Path.GetFullPath(openProject.FullName);
+                }
+                catch
+                {
+                    openFull = openProject.FullName;
+                }
+
+                if (!string.Equals(openFull, targetFull, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                Console.WriteLine(
+                    $"  Attaching to running TIA Portal process (PID {tp.Id}) that already has the project open.");
+
+                TiaPortal tia;
+                try
+                {
+                    // TiaPortalProcess.Attach() is the documented and portable
+                    // way to attach to a running TIA Portal session across all
+                    // supported Openness versions (V15.1 .. V21). Some versions
+                    // also expose a public TiaPortal(TiaPortalProcess) constructor,
+                    // but it is not present in V16, so we go through Attach().
+                    tia = tp.Attach();
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"  Failed to attach to TIA process {tp.Id}: {ex.Message}");
+                    continue;
+                }
+
+                Project project = null;
+                try
+                {
+                    foreach (Project p in tia.Projects)
+                    {
+                        FileInfo path = null;
+                        try { path = p.Path; } catch { /* ignore */ }
+                        if (path == null)
+                        {
+                            project = p;
+                            break;
+                        }
+
+                        string pFull;
+                        try { pFull = Path.GetFullPath(path.FullName); }
+                        catch { pFull = path.FullName; }
+
+                        if (string.Equals(pFull, targetFull, StringComparison.OrdinalIgnoreCase))
+                        {
+                            project = p;
+                            break;
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"  Failed to enumerate projects in attached TIA: {ex.Message}");
+                }
+
+                if (project == null)
+                {
+                    // The process advertised the path but no matching Project
+                    // surfaced (rare; can happen mid-load). Don't dispose - it
+                    // would close the user's session.
+                    Console.WriteLine("  Attached TIA reported the project open, but no Project instance was found.");
+                    return (null, null);
+                }
+
+                return (tia, project);
+            }
+
+            return (null, null);
         }
 
         /// <summary>

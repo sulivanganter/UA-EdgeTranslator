@@ -3,6 +3,7 @@ namespace Opc.Ua.Edge.Translator
     using Newtonsoft.Json;
     using Newtonsoft.Json.Linq;
     using Opc.Ua;
+    using Opc.Ua.Edge.Translator.Diagnostics;
     using Opc.Ua.Edge.Translator.Interfaces;
     using Opc.Ua.Edge.Translator.Models;
     using Opc.Ua.Export;
@@ -68,6 +69,30 @@ namespace Opc.Ua.Edge.Translator
         private const uint _cWoTAssetFileType = 110;
         private const uint _cWoTAssetConfigurationType = 105;
 
+        // Type-declaration (InstanceDeclaration) NodeIds of the WoT-Con methods on
+        // WoTAssetConnectionManagementType / WoTAssetFileType. OPC UA Part 4
+        // §5.12.2.2 (Table 59) allows a client to Call a Method using either the
+        // per-instance Method NodeId or the type-declaration NodeId.
+        //
+        // Two resolution paths are needed because the WoT-Con methods reach their
+        // parent object two different ways:
+        //  * DiscoverAssets/CreateAssetForEndpoint/ConnectionTest are created as
+        //    in-memory children and the per-asset WoTFile.CloseAndUpdate is a real
+        //    FileType child, so setting MethodState.MethodDeclarationId lets the
+        //    SDK's NodeState.FindMethod (which enumerates children) resolve both
+        //    the instance and type-declaration NodeId to the same handler.
+        //  * CreateAsset (i=32) and DeleteAsset (i=35) come from the imported
+        //    nodeset and are only loosely coupled to the management object via the
+        //    reference table (not in its children collection), so FindMethod never
+        //    sees them. For those two the Call override below remaps the static
+        //    type-declaration NodeId onto the instance NodeId before dispatch.
+        private const uint _cWoTCreateAssetType = 26;
+        private const uint _cWoTDeleteAssetType = 29;
+        private const uint _cWoTDiscoverAssetsType = 41;
+        private const uint _cWoTCreateAssetForEndpointType = 49;
+        private const uint _cWoTConnectionTestType = 75;
+        private const uint _cWoTCloseAndUpdateType = 111;
+
         private const int _reconnectInitialBackoffMs = 1000;
         private const int _reconnectMaxBackoffMs = 60_000;
 
@@ -80,9 +105,28 @@ namespace Opc.Ua.Edge.Translator
 
         private readonly ConcurrentDictionary<string, ReconnectState> _reconnectStates = new();
 
+        // The provisioning-mode gate is evaluated at the top of every OnReadValue /
+        // OnWriteValue call. Enumerating the issuer-certs folder on every OPC UA read
+        // and write produces continuous filesystem I/O and allocation churn once a
+        // driver is sampling tags. The underlying state only changes at commissioning
+        // time (issuer certs are added), so the result is cached with a short TTL: the
+        // security semantics are preserved (sub-second staleness) while the per-call
+        // filesystem hit is removed from the hot path.
+        private const int _provisioningModeTtlMs = 1000;
+        private int _provisioningModeCheckedAtTick;
+        private bool _provisioningModeChecked;
+        private volatile bool _provisioningModeCached;
+
+        // Exposes the most recently constructed node manager so the diagnostics
+        // UI can read the live connection state of onboarded assets without
+        // taking a dependency on the OPC UA address space or its locks.
+        public static UANodeManager Instance { get; private set; }
+
         public UANodeManager(IServerInternal server, ApplicationConfiguration configuration)
         : base(server, configuration)
         {
+            Instance = this;
+
             SystemContext.NodeIdFactory = this;
 
             _nodeFactory = new NodeFactory(this);
@@ -141,6 +185,87 @@ namespace Opc.Ua.Edge.Translator
         {
             // for new nodes we create, pick our default namespace
             return new NodeId(Utils.IncrementIdentifier(ref _lastUsedId), (ushort)Server.NamespaceUris.GetIndex("http://opcfoundation.org/UA/EdgeTranslator/"));
+        }
+
+        // OPC UA Part 4 §5.12.2.2 (Table 59) / v1.04 §5.11.2.2 (Table 65) allow a
+        // client to Call a Method using the NodeId of the Method that is the
+        // InstanceDeclaration on the ObjectType the addressed Object instantiates
+        // ("form 2"), not just the per-instance Method NodeId ("form 1").
+        //
+        // CreateAsset and DeleteAsset come from the imported WoT-Con nodeset and
+        // are only loosely coupled to the WoTAssetConnectionManagement object via
+        // the reference table, so the base NodeState.FindMethod (which enumerates
+        // in-memory children) cannot see them and a type-declaration methodId
+        // resolves to nothing -> Bad_MethodInvalid. Remap the two static
+        // type-declaration NodeIds onto their instance NodeIds before dispatch so
+        // both forms reach the same handler. (The other WoT-Con methods are real
+        // children and are handled via MethodState.MethodDeclarationId instead.)
+        public override void Call(
+            OperationContext context,
+            IList<CallMethodRequest> methodsToCall,
+            IList<CallMethodResult> results,
+            IList<ServiceResult> errors)
+        {
+            int wotConNamespaceIndex = Server.NamespaceUris.GetIndex(_cWotCon);
+            if (wotConNamespaceIndex > 0 && methodsToCall != null)
+            {
+                ushort ns = (ushort)wotConNamespaceIndex;
+                NodeId managementObjectId = new NodeId(_cWoTAssetManagement, ns);
+                NodeId createAssetType = new NodeId(_cWoTCreateAssetType, ns);
+                NodeId deleteAssetType = new NodeId(_cWoTDeleteAssetType, ns);
+
+                foreach (CallMethodRequest request in methodsToCall)
+                {
+                    if (request == null || request.ObjectId != managementObjectId)
+                    {
+                        continue;
+                    }
+
+                    if (request.MethodId == createAssetType)
+                    {
+                        request.MethodId = new NodeId(_cWoTCreateAsset, ns);
+                    }
+                    else if (request.MethodId == deleteAssetType)
+                    {
+                        request.MethodId = new NodeId(_cWoTDeleteAsset, ns);
+                    }
+                }
+            }
+
+            base.Call(context, methodsToCall, results, errors);
+        }
+
+        // Returns a point-in-time snapshot of every onboarded asset and its
+        // current southbound connection state. Reads are lock-free because the
+        // backing collections are ConcurrentDictionary; any per-asset failure is
+        // swallowed so a single misbehaving driver cannot break the dashboard.
+        public IReadOnlyList<ConnectedAssetInfo> GetConnectedAssets()
+        {
+            List<ConnectedAssetInfo> result = new();
+
+            foreach (KeyValuePair<string, IAsset> entry in _assets)
+            {
+                IAsset asset = entry.Value;
+
+                bool connected = false;
+                string endpoint = string.Empty;
+
+                try
+                {
+                    connected = asset?.IsConnected ?? false;
+                    endpoint = asset?.GetRemoteEndpoint() ?? string.Empty;
+                }
+                catch (Exception ex)
+                {
+                    Log.Logger.Debug(ex, "Failed to read diagnostics status for asset {AssetId}", entry.Key);
+                }
+
+                int tagCount = _tags.TryGetValue(entry.Key, out List<AssetTag> tags) ? tags.Count : 0;
+
+                result.Add(new ConnectedAssetInfo(entry.Key, connected, endpoint, tagCount));
+            }
+
+            return result;
         }
 
         // Asset names flow into filesystem paths (settings/<name>.jsonld), into
@@ -316,17 +441,20 @@ namespace Opc.Ua.Edge.Translator
 
             MethodState discoverAssets = _nodeFactory.CreateMethod(_assetManagement, "DiscoverAssets", WoTConNamespaceIndex);
             discoverAssets.OnCallMethod = new GenericMethodCalledEventHandler(OnDiscoverAssets);
+            discoverAssets.MethodDeclarationId = new NodeId(_cWoTDiscoverAssetsType, WoTConNamespaceIndex);
             discoverAssets.OutputArguments = _nodeFactory.CreateMethodArguments(discoverAssets, ["AssetEndpoints"], ["The list of discovered asset endpoints."], [new ExpandedNodeId(DataTypes.String)], false, true);
             AddPredefinedNode(SystemContext, discoverAssets);
 
             MethodState createAssetForEndpoint = _nodeFactory.CreateMethod(_assetManagement, "CreateAssetForEndpoint", WoTConNamespaceIndex);
             createAssetForEndpoint.OnCallMethod = new GenericMethodCalledEventHandler(OnCreateAssetForEndpoint);
+            createAssetForEndpoint.MethodDeclarationId = new NodeId(_cWoTCreateAssetForEndpointType, WoTConNamespaceIndex);
             createAssetForEndpoint.InputArguments = _nodeFactory.CreateMethodArguments(createAssetForEndpoint, ["AssetName", "AssetEndpoint"], ["The name to be assigned to the asset.", "The endpoint to the asset on the network."], [new ExpandedNodeId(DataTypes.String), new ExpandedNodeId(DataTypes.String)], true);
             createAssetForEndpoint.OutputArguments = _nodeFactory.CreateMethodArguments(createAssetForEndpoint, ["AssetId"], ["The NodeId of the WoTAsset object, if call was successful."], [new ExpandedNodeId(DataTypes.NodeId)], false);
             AddPredefinedNode(SystemContext, createAssetForEndpoint);
 
             MethodState connectionTest = _nodeFactory.CreateMethod(_assetManagement, "ConnectionTest", WoTConNamespaceIndex);
             connectionTest.OnCallMethod = new GenericMethodCalledEventHandler(OnConnectionTest);
+            connectionTest.MethodDeclarationId = new NodeId(_cWoTConnectionTestType, WoTConNamespaceIndex);
             connectionTest.InputArguments = _nodeFactory.CreateMethodArguments(connectionTest, ["AssetEndpoint"], ["The endpoint description of the asset to test the connection to."], [new ExpandedNodeId(DataTypes.String)], true);
             connectionTest.OutputArguments = _nodeFactory.CreateMethodArguments(connectionTest, ["Success", "Status"], ["Returns TRUE if a connection could be established to the asset.", "If a connection was established successfully, an asset-specific status code string describing the current health of the asset is returned."], [new ExpandedNodeId(DataTypes.String), new ExpandedNodeId(DataTypes.String)], false);
             AddPredefinedNode(SystemContext, connectionTest);
@@ -351,7 +479,7 @@ namespace Opc.Ua.Edge.Translator
             BaseObjectState configuration = _nodeFactory.CreateObject(
                 _assetManagement,
                 "Configuration",
-                new ExpandedNodeId(_cWoTAssetConfigurationType, _cWotCon));
+                new ExpandedNodeId(_cWoTAssetConfigurationType, _cWotCon), WoTConNamespaceIndex);
             AddPredefinedNode(SystemContext, configuration);
 
             // create a property for the license key
@@ -520,34 +648,46 @@ namespace Opc.Ua.Edge.Translator
             lock (Lock)
             {
                 // check if the asset node already exists
-                INodeBrowser browser = _assetManagement.CreateBrowser(SystemContext, null, null, false, BrowseDirection.Forward, null, null, true);
+                INodeBrowser browser = _assetManagement.CreateBrowser(SystemContext, null, ReferenceTypeIds.Organizes, true, BrowseDirection.Forward, null, null, true);
 
-                IReference reference = browser.Next();
-                while ((reference != null) && (reference is NodeStateReference))
+                for (IReference reference = browser.Next(); reference != null; reference = browser.Next())
                 {
-                    NodeStateReference node = reference as NodeStateReference;
-                    if ((node.Target != null) && (node.Target.DisplayName.Text == assetName))
+                    NodeState target = Find(ExpandedNodeId.ToNodeId(reference.TargetId, Server.NamespaceUris));
+                    if ((target != null) && (target.DisplayName.Text == assetName))
                     {
-                        assetNode = node.Target;
+                        assetNode = target;
                         return false;
                     }
-
-                    reference = browser.Next();
                 }
 
-                BaseInterfaceState asset = new(null);
-                asset.Create(SystemContext, new NodeId(), new QualifiedName(assetName), null, true);
-                asset.TypeDefinitionId = ExpandedNodeId.ToNodeId(new ExpandedNodeId(_cIWoTAssetType, _cWotCon), Server.NamespaceUris);
+                NodeId iWoTAssetTypeId = ExpandedNodeId.ToNodeId(new ExpandedNodeId(_cIWoTAssetType, _cWotCon), Server.NamespaceUris);
+
+                ushort WoTConNamespaceIndex = (ushort)Server.NamespaceUris.GetIndex(_cWotCon);
+
+                BaseObjectState asset = new(null);
+                asset.Create(SystemContext, new NodeId(), new QualifiedName(assetName, WoTConNamespaceIndex), new Opc.Ua.LocalizedText(assetName), true);
+                asset.TypeDefinitionId = ObjectTypeIds.BaseObjectType;
+
+                asset.AddReference(ReferenceTypeIds.HasInterface, false, iWoTAssetTypeId);
 
                 FileState fileNode = new(asset);
-                fileNode.Create(SystemContext, new NodeId(), new QualifiedName("WoTFile"), null, true);
+                fileNode.Create(SystemContext, new NodeId(), new QualifiedName("WoTFile", WoTConNamespaceIndex), null, true);
                 fileNode.TypeDefinitionId = ExpandedNodeId.ToNodeId(new ExpandedNodeId(_cWoTAssetFileType, _cWotCon), Server.NamespaceUris);
                 asset.AddChild(fileNode);
 
-                _assetManagement.AddChild(asset);
+                _assetManagement.AddReference(ReferenceTypeIds.Organizes, false, asset.NodeId);
+                asset.AddReference(ReferenceTypeIds.Organizes, true, _assetManagement.NodeId);
 
                 FileManager fileManager = new(this, fileNode);
                 _fileManagers.Add(asset.NodeId, fileManager);
+
+                // OPC UA Part 4 §5.12.2.2 (Table 59) lets a client Call this
+                // per-asset CloseAndUpdate method using the WoTAssetFileType
+                // type-declaration NodeId (ns=WoT-Con;i=111) instead of the
+                // per-instance NodeId. Point the instance method's
+                // MethodDeclarationId at that declaration so the SDK's
+                // NodeState.FindMethod resolves both forms to this handler.
+                fileNode.Close.MethodDeclarationId = new NodeId(_cWoTCloseAndUpdateType, WoTConNamespaceIndex);
 
                 AddPredefinedNode(SystemContext, asset);
 
@@ -591,7 +731,7 @@ namespace Opc.Ua.Edge.Translator
 
             lock (Lock)
             {
-                NodeState asset = FindPredefinedNode<BaseInterfaceState>(assetId);
+                NodeState asset = FindPredefinedNode<BaseObjectState>(assetId);
                 if (asset == null)
                 {
                     return StatusCodes.BadNodeIdUnknown;
@@ -599,7 +739,16 @@ namespace Opc.Ua.Edge.Translator
 
                 string assetName = asset.DisplayName.Text;
 
-                _fileManagers.Remove(assetId);
+                // Dispose the FileManager (closes any open upload MemoryStream
+                // handles and clears its handle table) before dropping it;
+                // Remove() alone would leak those streams until finalization.
+                if (_fileManagers.Remove(assetId, out FileManager fileManager))
+                {
+                    fileManager.Dispose();
+                }
+
+                _assetManagement.RemoveReference(ReferenceTypeIds.Organizes, false, assetId);
+                asset.RemoveReference(ReferenceTypeIds.Organizes, true, _assetManagement.NodeId);
 
                 DeleteNode(SystemContext, assetId);
 
@@ -618,9 +767,19 @@ namespace Opc.Ua.Edge.Translator
                     _tags.TryRemove(assetName, out _);
                 }
 
-                if (_assets.ContainsKey(assetName))
+                if (_assets.TryRemove(assetName, out IAsset removedAsset))
                 {
-                    _assets.TryRemove(assetName, out _);
+                    // Release the southbound connection (socket/stream) the driver
+                    // holds. Dropping only the dictionary reference leaks it until
+                    // finalization. Defensive: a faulty driver must not fail delete.
+                    try
+                    {
+                        removedAsset?.Disconnect();
+                    }
+                    catch (Exception ex)
+                    {
+                        Log.Logger.Warning(ex, "Failed to disconnect asset {AssetId} during delete.", assetName);
+                    }
                 }
 
                 _reconnectStates.TryRemove(assetName, out _);
@@ -632,18 +791,99 @@ namespace Opc.Ua.Edge.Translator
                 }
 
                 string keyPrefix = assetName + ":";
-                List<string> keysToRemove = _uaVariables.Keys
+                List<string> variableKeysToRemove = _uaVariables.Keys
                     .Where(k => k.StartsWith(keyPrefix, StringComparison.Ordinal))
                     .ToList();
-                foreach (string key in keysToRemove)
+                foreach (string key in variableKeysToRemove)
                 {
                     _uaVariables.TryRemove(key, out _);
+                }
+
+                // _uaProperties is keyed by the same "{assetName}:..." variableId as
+                // _uaVariables. Prune it here too; otherwise every onboarded property
+                // (and the address-space subtree it keeps alive via PropertyState.Parent)
+                // leaks for the process lifetime across asset delete/re-create cycles.
+                List<string> propertyKeysToRemove = _uaProperties.Keys
+                    .Where(k => k.StartsWith(keyPrefix, StringComparison.Ordinal))
+                    .ToList();
+                foreach (string key in propertyKeysToRemove)
+                {
+                    _uaProperties.TryRemove(key, out _);
                 }
 
                 RaiseModelChangedEvent(asset.NodeId, ModelChangeStructureVerbMask.NodeDeleted);
 
                 return ServiceResult.Good;
             }
+        }
+
+        /// <summary>
+        /// Unloads a WoT file from the running server: it locates the asset created
+        /// from the file by name and removes it through the same code path used by the
+        /// OPC UA DeleteAsset method (<see cref="OnDeleteAsset"/>), which deletes the
+        /// address-space nodes, disconnects the southbound driver, prunes the tag state
+        /// and removes the .jsonld file from the settings folder. Returns true when a
+        /// matching asset was found and unloaded.
+        /// </summary>
+        public bool UnloadWoTFile(string fileName)
+        {
+            if (string.IsNullOrWhiteSpace(fileName))
+            {
+                return false;
+            }
+
+            // The asset node display name matches the settings file name without its
+            // extension (see LoadLocalWoTFilesAsync / ImportWoTFileAsync).
+            string assetName = Path.GetFileNameWithoutExtension(fileName);
+
+            NodeId assetId;
+            lock (Lock)
+            {
+                assetId = FindAssetNodeIdByName(assetName);
+            }
+
+            if (assetId == null)
+            {
+                Log.Logger.Warning("Cannot unload WoT file [{FileName}]: no matching asset is currently loaded.", fileName);
+                return false;
+            }
+
+            ServiceResult result = OnDeleteAsset(SystemContext, null, new List<object> { assetId }, new List<object>());
+
+            bool success = result.StatusCode == StatusCodes.Good;
+            if (success)
+            {
+                Log.Logger.Information("Unloaded WoT file [{FileName}] (asset [{AssetName}]).", fileName, assetName);
+            }
+            else
+            {
+                Log.Logger.Warning("Failed to unload WoT file [{FileName}]: {Status}", fileName, result.StatusCode);
+            }
+
+            return success;
+        }
+
+        // Resolves the NodeId of an asset under the AssetManagement object by its
+        // display name. The caller must hold Lock while browsing the address space.
+        private NodeId FindAssetNodeIdByName(string assetName)
+        {
+            if (_assetManagement == null || string.IsNullOrEmpty(assetName))
+            {
+                return null;
+            }
+
+            INodeBrowser browser = _assetManagement.CreateBrowser(SystemContext, null, ReferenceTypeIds.Organizes, true, BrowseDirection.Forward, null, null, true);
+
+            for (IReference reference = browser.Next(); reference != null; reference = browser.Next())
+            {
+                NodeState target = Find(ExpandedNodeId.ToNodeId(reference.TargetId, Server.NamespaceUris));
+                if ((target != null) && (target.DisplayName.Text == assetName))
+                {
+                    return target.NodeId;
+                }
+            }
+
+            return null;
         }
 
         public ServiceResult OnDiscoverAssets(ISystemContext context, MethodState method, IList<object> inputArguments, IList<object> outputArguments)
@@ -865,6 +1105,46 @@ namespace Opc.Ua.Edge.Translator
             Log.Logger.Information($"Successfully parsed WoT file for asset: {td.Name}");
         }
 
+        /// <summary>
+        /// Imports a Thing Description supplied by the diagnostics UI. It derives a
+        /// safe asset name from the uploaded file name, creates the asset node and
+        /// parses the Thing Description through the same onboarding path used for
+        /// assets created over OPC UA and for files loaded from the local settings
+        /// folder (<see cref="OnboardAssetFromWoTFileAsync"/>), then persists the
+        /// file to the settings folder so it survives a restart and appears in the
+        /// WoT file list. Returns the persisted settings file name.
+        /// </summary>
+        public async Task<string> ImportWoTFileAsync(string fileName, string contents)
+        {
+            if (string.IsNullOrWhiteSpace(contents))
+            {
+                throw new ArgumentException("The Thing Description file is empty.", nameof(contents));
+            }
+
+            // Derive a safe asset name from the uploaded file name, mirroring the
+            // trusted local-file load path (LoadLocalWoTFilesAsync). The OPC UA
+            // upload path inside OnboardAssetFromWoTFileAsync still validates the
+            // Thing Description's own name via IsSafeAssetName.
+            string assetName = SanitizeAssetName(Path.GetFileNameWithoutExtension(fileName));
+
+            if (!CreateAssetNode(assetName, out NodeState assetNode))
+            {
+                throw new InvalidOperationException($"An asset named '{assetName}' already exists.");
+            }
+
+            await OnboardAssetFromWoTFileAsync(assetNode, contents).ConfigureAwait(false);
+
+            // Persist to the settings folder so the import survives a restart and
+            // appears in the WoT file list served by the diagnostics dashboard.
+            string settingsFileName = assetName + ".jsonld";
+            string settingsPath = Path.Combine(Directory.GetCurrentDirectory(), "settings", settingsFileName);
+            File.WriteAllText(settingsPath, contents);
+
+            Log.Logger.Information("Imported WoT file [{FileName}] as asset [{AssetName}]", fileName, assetName);
+
+            return settingsFileName;
+        }
+
         public void AddPredefinedNodePublic(NodeState node)
         {
             AddPredefinedNode(SystemContext, node);
@@ -1000,6 +1280,10 @@ namespace Opc.Ua.Edge.Translator
                             {
                                 inputArgumentTypes[i] = new ExpandedNodeId(DataTypes.Boolean);
                             }
+                            else if (action.Value.Input.Properties.ElementAt(i).Value.Type == TypeEnum.Integer)
+                            {
+                                inputArgumentTypes[i] = new ExpandedNodeId(DataTypes.Int32);
+                            }
                             else if (action.Value.Input.Properties.ElementAt(i).Value.Type == TypeEnum.Object)
                             {
                                 inputArgumentTypes[i] = new ExpandedNodeId(DataTypes.ByteString);
@@ -1034,6 +1318,10 @@ namespace Opc.Ua.Edge.Translator
                             else if (action.Value.Output.Properties.ElementAt(i).Value.Type == TypeEnum.Boolean)
                             {
                                 outputArgumentTypes[i] = new ExpandedNodeId(DataTypes.Boolean);
+                            }
+                            else if (action.Value.Output.Properties.ElementAt(i).Value.Type == TypeEnum.Integer)
+                            {
+                                outputArgumentTypes[i] = new ExpandedNodeId(DataTypes.Int32);
                             }
                             else if (action.Value.Output.Properties.ElementAt(i).Value.Type == TypeEnum.Object)
                             {
@@ -1112,7 +1400,11 @@ namespace Opc.Ua.Edge.Translator
                                 var existingNode = FindNodeInAddressSpace(new NodeId(variableId, assetNamespaceIndex));
                                 if (existingNode == null)
                                 {
-                                    objectInstance = _nodeFactory.CreateObject(assetFolder, variableName, ParseExpandedNodeId(property.Value.OpcUaType));
+                                    // Give the object instance the same asset-namespaced NodeId
+                                    // (variableId) the lookup above expects, so a second field
+                                    // mapped onto the same object reuses this instance instead of
+                                    // creating a duplicate in the EdgeTranslator namespace.
+                                    objectInstance = _nodeFactory.CreateObject(assetFolder, variableName, ParseExpandedNodeId(property.Value.OpcUaType), assetNamespaceIndex, variableId);
                                     AddPredefinedNode(SystemContext, objectInstance);
                                 }
                                 else
@@ -1352,9 +1644,26 @@ namespace Opc.Ua.Edge.Translator
             return null;
         }
 
+        // Returns whether the server is in provisioning mode (no issuer certificates
+        // present yet). The result is cached for a short TTL so the OPC UA read/write
+        // hot paths do not enumerate the filesystem on every single service call.
+        private bool IsInProvisioningMode()
+        {
+            int now = Environment.TickCount;
+            if (!_provisioningModeChecked || (uint)(now - _provisioningModeCheckedAtTick) >= _provisioningModeTtlMs)
+            {
+                string certsPath = Path.Combine(Directory.GetCurrentDirectory(), "pki", "issuer", "certs");
+                _provisioningModeCached = !Directory.Exists(certsPath) || !Directory.EnumerateFiles(certsPath).Any();
+                _provisioningModeCheckedAtTick = now;
+                _provisioningModeChecked = true;
+            }
+
+            return _provisioningModeCached;
+        }
+
         public ServiceResult OnReadValue(ISystemContext context, NodeState node, NumericRange indexRange, QualifiedName dataEncoding, ref object value, ref StatusCode statusCode, ref DateTime timestamp)
         {
-            bool provisioningMode = (Directory.EnumerateFiles(Path.Combine(Directory.GetCurrentDirectory(), "pki", "issuer", "certs")).Count() == 0);
+            bool provisioningMode = IsInProvisioningMode();
             if (provisioningMode && string.IsNullOrEmpty(Environment.GetEnvironmentVariable("IGNORE_PROVISIONING_MODE")))
             {
                 return new ServiceResult(StatusCodes.BadNotReadable, "Access to UA Edge Translator is limited while in provisioning mode!");
@@ -1449,7 +1758,7 @@ namespace Opc.Ua.Edge.Translator
 
         public ServiceResult OnWriteValue(ISystemContext context, NodeState node, NumericRange indexRange, QualifiedName dataEncoding, ref object value, ref StatusCode statusCode, ref DateTime timestamp)
         {
-            bool provisioningMode = (Directory.EnumerateFiles(Path.Combine(Directory.GetCurrentDirectory(), "pki", "issuer", "certs")).Count() == 0);
+            bool provisioningMode = IsInProvisioningMode();
             if (provisioningMode && string.IsNullOrEmpty(Environment.GetEnvironmentVariable("IGNORE_PROVISIONING_MODE")))
             {
                 return new ServiceResult(StatusCodes.BadNotWritable, "Access to UA Edge Translator is limited while in provisioning mode!");
