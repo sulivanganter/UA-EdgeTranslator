@@ -1,4 +1,4 @@
-﻿namespace Opc.Ua.Edge.Translator.ProtocolDrivers
+namespace Opc.Ua.Edge.Translator.ProtocolDrivers
 {
     using IEC61850.Client;
     using IEC61850.Common;
@@ -6,146 +6,177 @@
     using Opc.Ua.Edge.Translator.Models;
     using System;
     using System.Collections.Generic;
-    using System.IO;
-    using System.Runtime.Serialization.Formatters.Binary;
-    using System.Text;
+    using System.Threading;
     using System.Threading.Tasks;
 
-    internal class IEC61850Asset : IAsset
+    public sealed class IEC61850Asset : IAsset
     {
-        private IedConnection _client = new();
+        private readonly Lock _lock = new();
+
+        private IedConnection _client;
 
         private string _endpoint = string.Empty;
 
-        public bool IsConnected { get; private set; } = false;
-
-        public void Connect(string ipAddress, int port)
-        {
-            _client.Connect(ipAddress, port);
-            _endpoint = ipAddress + ":" + port;
-            IsConnected = true;
-        }
-
-        public void Disconnect()
-        {
-            try
-            {
-                _client.Abort();
-            }
-            catch (Exception)
-            {
-                // do nothing
-            }
-
-            IsConnected = false;
-        }
+        public bool IsConnected { get; private set; }
 
         public string GetRemoteEndpoint()
         {
             return _endpoint;
         }
 
-        public object Read(AssetTag tag)
+        public Task ConnectAsync(string ipAddress, int port, CancellationToken cancellationToken = default)
         {
-            object value = null;
+            ArgumentException.ThrowIfNullOrWhiteSpace(ipAddress);
+            cancellationToken.ThrowIfCancellationRequested();
 
-            string[] addressParts = tag.Address.Split(['?', '&', '=']);
-
-            if (addressParts.Length == 2)
+            // the server passes the host of the URI from GetRemoteEndpoint, which keeps the brackets of IPv6 addresses
+            string host = ipAddress.Trim().TrimStart('[').TrimEnd(']');
+            if (port <= 0)
             {
-                byte[] tagBytes = Read(addressParts[0], 0, null, ushort.Parse(addressParts[1])).GetAwaiter().GetResult();
+                port = IEC61850Endpoint.DefaultPort;
+            }
 
-                if ((tagBytes != null) && (tagBytes.Length > 0))
+            lock (_lock)
+            {
+                CloseClient();
+
+                // a new connection per connect, as an aborted IedConnection is not reliably reusable
+                IedConnection client = IEC61850NativeLibrary.CreateConnection();
+                try
                 {
-                    if (tag.Type == "Float")
-                    {
-                        value = BitConverter.ToSingle(tagBytes);
-                    }
-                    else if (tag.Type == "Boolean")
-                    {
-                        value = BitConverter.ToBoolean(tagBytes);
-                    }
-                    else if (tag.Type == "Integer")
-                    {
-                        value = BitConverter.ToInt32(tagBytes);
-                    }
-                    else if (tag.Type == "String")
-                    {
-                        value = Encoding.UTF8.GetString(tagBytes);
-                    }
-                    else
-                    {
-                        throw new ArgumentException("Type not supported by IEC61850.");
-                    }
+                    client.Connect(host, port);
                 }
-            }
+                catch
+                {
+                    client.Dispose();
+                    throw;
+                }
 
-            return value;
-        }
-
-        public void Write(AssetTag tag, object value)
-        {
-            string[] addressParts = tag.Address.Split(['?', '&', '=']);
-            byte[] tagBytes = null;
-
-            if (tag.Type == "Float")
-            {
-                tagBytes = BitConverter.GetBytes(float.Parse(value.ToString()));
-            }
-            else if (tag.Type == "Boolean")
-            {
-                tagBytes = BitConverter.GetBytes(bool.Parse(value.ToString()));
-            }
-            else if (tag.Type == "Integer")
-            {
-                tagBytes = BitConverter.GetBytes(int.Parse(value.ToString()));
-            }
-            else if (tag.Type == "String")
-            {
-                tagBytes = Encoding.UTF8.GetBytes(value.ToString());
-            }
-            else
-            {
-                throw new ArgumentException("Type not supported by IEC61850.");
-            }
-
-            Write(addressParts[0], 0, string.Empty, tagBytes, false).GetAwaiter().GetResult();
-        }
-
-        private Task<byte[]> Read(string addressWithinAsset, byte unitID, string function, ushort count)
-        {
-            var value = _client.ReadFloatValue(addressWithinAsset, FunctionalConstraint.SP);
-
-#pragma warning disable SYSLIB0011
-            BinaryFormatter bf = new();
-            using (MemoryStream ms = new())
-            {
-                bf.Serialize(ms, value);
-#pragma warning restore SYSLIB0011
-
-                return Task.FromResult(ms.ToArray());
-            }
-        }
-
-        private Task Write(string addressWithinAsset, byte unitID, string function, byte[] values, bool singleBitOnly)
-        {
-            using (MemoryStream memStream = new(values))
-            {
-#pragma warning disable SYSLIB0011
-                BinaryFormatter binForm = new();
-
-                var value = (float)binForm.Deserialize(memStream);
-#pragma warning restore SYSLIB0011
-
-                _client.WriteValue(addressWithinAsset, FunctionalConstraint.SP, new MmsValue(values));
+                _client = client;
+                _endpoint = IEC61850Endpoint.ToUri(host, port);
+                IsConnected = true;
             }
 
             return Task.CompletedTask;
         }
 
-        public string ExecuteAction(MethodState method, IList<object> inputArgs, ref IList<object> outputArgs)
+        public Task DisconnectAsync(CancellationToken cancellationToken = default)
         {
-            return null;
+            lock (_lock)
+            {
+                CloseClient();
+            }
+
+            return Task.CompletedTask;
+        }
+
+        public ValueTask DisposeAsync()
+        {
+            lock (_lock)
+            {
+                CloseClient();
+            }
+
+            return ValueTask.CompletedTask;
+        }
+
+        public Task<object> ReadAsync(AssetTag tag, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(tag);
+            cancellationToken.ThrowIfCancellationRequested();
+
+            IEC61850Address address = IEC61850Address.Parse(tag.Address);
+
+            lock (_lock)
+            {
+                IedConnection client = GetConnectedClient();
+                try
+                {
+                    using MmsValue value = client.ReadValue(address.ObjectReference, address.FunctionalConstraint);
+                    return Task.FromResult(IEC61850ValueConverter.ToTagValue(value, tag.Type));
+                }
+                catch (IedConnectionException ex)
+                {
+                    TrackConnectionLoss(ex);
+                    throw;
+                }
+            }
+        }
+
+        public Task WriteAsync(AssetTag tag, object value, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(tag);
+            ArgumentNullException.ThrowIfNull(value);
+            cancellationToken.ThrowIfCancellationRequested();
+
+            IEC61850Address address = IEC61850Address.Parse(tag.Address);
+
+            lock (_lock)
+            {
+                IedConnection client = GetConnectedClient();
+                try
+                {
+                    // the current value tells the MMS type (and float width) the server expects
+                    using MmsValue current = client.ReadValue(address.ObjectReference, address.FunctionalConstraint);
+                    using MmsValue newValue = IEC61850ValueConverter.ToMmsValue(value, current);
+                    client.WriteValue(address.ObjectReference, address.FunctionalConstraint, newValue);
+                }
+                catch (IedConnectionException ex)
+                {
+                    TrackConnectionLoss(ex);
+                    throw;
+                }
+            }
+
+            return Task.CompletedTask;
+        }
+
+        public Task<AssetActionResult> ExecuteActionAsync(MethodState method, IList<object> inputArgs, CancellationToken cancellationToken = default)
+        {
+            // IEC 61850 control models are not mapped to WoT actions
+            return Task.FromResult(AssetActionResult.FromOutputs(null, null));
+        }
+
+        private IedConnection GetConnectedClient()
+        {
+            if (_client == null)
+            {
+                throw new InvalidOperationException("Not connected to the IEC 61850 server.");
+            }
+
+            return _client;
+        }
+
+        private void TrackConnectionLoss(IedConnectionException ex)
+        {
+            IedClientError error = ex.GetIedClientError();
+            if (error is IedClientError.IED_ERROR_NOT_CONNECTED or IedClientError.IED_ERROR_CONNECTION_LOST or IedClientError.IED_ERROR_TIMEOUT)
+            {
+                IsConnected = false;
+            }
+        }
+
+        private void CloseClient()
+        {
+            IedConnection client = _client;
+            _client = null;
+            IsConnected = false;
+
+            if (client == null)
+            {
+                return;
+            }
+
+            try
+            {
+                client.Abort();
+            }
+            catch (IedConnectionException)
+            {
+                // the connection is already closed
+            }
+
+            client.Dispose();
         }
     }
 }

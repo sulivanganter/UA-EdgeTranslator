@@ -1,0 +1,116 @@
+{
+  "@context": [
+    "https://www.w3.org/2022/wot/td/v1.1",
+    { "mcpv": "https://www.w3.org/2026/wot/mcp" }
+  ],
+  "id": "urn:Mitsubishi.MELSEC-iQR-R04ENCPU",
+  "name": "Mitsubishi.R04ENCPU",
+  "title": "Mitsubishi MELSEC iQ-R R04ENCPU demo",
+  "@type": [ "Thing" ],
+  "securityDefinitions": { "nosec_sc": { "scheme": "nosec" } },
+  "security": [ "nosec_sc" ],
+  "base": "mcp://192.168.178.3:4999/0,255/",
+  "mcpv:series": "iQ-R",
+  "mcpv:frame": "3E",
+  "mcpv:dataCode": "binary",
+  "properties": {
+    "Start": {
+      "type": "boolean",
+      "readOnly": false,
+      "observable": true,
+      "forms": [
+        {
+          "href": "./M100:BOOL",
+          "op": [ "readproperty", "writeproperty", "observeproperty" ],
+          "contentType": "application/octet-stream",
+          "mcpv:type": "mcpv:BOOL",
+          "mcpv:pollingTime": 1000
+        }
+      ]
+    },
+    "Counter": {
+      "type": "integer",
+      "readOnly": true,
+      "observable": true,
+      "forms": [
+        {
+          "href": "./D100:UDINT",
+          "op": [ "readproperty", "observeproperty" ],
+          "contentType": "application/octet-stream",
+          "mcpv:type": "mcpv:UDINT",
+          "mcpv:pollingTime": 1000
+        }
+      ]
+    },
+    "CounterCopy": {
+      "type": "integer",
+      "readOnly": true,
+      "observable": true,
+      "forms": [
+        {
+          "href": "./D200:UDINT",
+          "op": [ "readproperty", "observeproperty" ],
+          "contentType": "application/octet-stream",
+          "mcpv:type": "mcpv:UDINT",
+          "mcpv:pollingTime": 1000
+        }
+      ]
+    },
+    "OutputsY40": {
+      "type": "integer",
+      "readOnly": true,
+      "observable": true,
+      "forms": [
+        {
+          "href": "./Y40:UINT",
+          "op": [ "readproperty", "observeproperty" ],
+          "contentType": "application/octet-stream",
+          "mcpv:type": "mcpv:UINT",
+          "mcpv:pollingTime": 1000
+        }
+      ]
+    },
+    "InputsX50": {
+      "type": "integer",
+      "readOnly": true,
+      "observable": true,
+      "forms": [
+        {
+          "href": "./X50:UINT",
+          "op": [ "readproperty", "observeproperty" ],
+          "contentType": "application/octet-stream",
+          "mcpv:type": "mcpv:UINT",
+          "mcpv:pollingTime": 1000
+        }
+      ]
+    },
+    "OutputsY60": {
+      "type": "integer",
+      "readOnly": true,
+      "observable": true,
+      "forms": [
+        {
+          "href": "./Y60:UINT",
+          "op": [ "readproperty", "observeproperty" ],
+          "contentType": "application/octet-stream",
+          "mcpv:type": "mcpv:UINT",
+          "mcpv:pollingTime": 1000
+        }
+      ]
+    },
+    "CpuStatus": {
+      "type": "integer",
+      "readOnly": true,
+      "observable": true,
+      "forms": [
+        {
+          "href": "./SD203:UINT",
+          "op": [ "readproperty", "observeproperty" ],
+          "contentType": "application/octet-stream",
+          "mcpv:type": "mcpv:UINT",
+          "mcpv:pollingTime": 1000
+        }
+      ]
+    }
+  }
+}

@@ -1,4 +1,4 @@
-﻿namespace Opc.Ua.Edge.Translator.ProtocolDrivers
+namespace Opc.Ua.Edge.Translator.ProtocolDrivers
 {
     using NModbus;
     using NModbus.Serial;
@@ -8,6 +8,7 @@
     using Serilog;
     using System;
     using System.Collections.Generic;
+    using System.Threading;
     using System.IO.Ports;
     using System.Threading.Tasks;
 
@@ -15,7 +16,7 @@
     /// Modbus RTU (direct serial) implementation of IAsset using NModbus.
     /// Connect(ipAddress, port): ipAddress = serial port name/path, port = baud rate.
     /// </summary>
-    public class ModbusRTUAsset : IAsset
+    public class ModbusRTUAsset : IBatchAsset
     {
         public enum FunctionCode : byte
         {
@@ -42,11 +43,11 @@
 
         public bool IsConnected { get; private set; } = false;
 
-        public void Connect(string ipAddress, int port)
+        private void ConnectCore(string ipAddress, int port)
         {
             lock (_lock)
             {
-                Disconnect();
+                DisconnectCore();
 
                 string comPort = string.Empty;
                 int baudRate = 0;
@@ -128,7 +129,7 @@
             }
         }
 
-        public void Disconnect()
+        private void DisconnectCore()
         {
             lock (_lock)
             {
@@ -153,7 +154,7 @@
             }
         }
 
-        public object Read(AssetTag tag)
+        private object ReadCore(AssetTag tag)
         {
             object value = null;
 
@@ -196,7 +197,7 @@
             return new InvalidOperationException(message);
         }
 
-        public void Write(AssetTag tag, object value)
+        private void WriteCore(AssetTag tag, object value)
         {
             bool writeCoil = tag.Entity switch
             {
@@ -210,7 +211,7 @@
             string[] addressParts = tag.Address.Split(['?', '&', '=']);
             byte[] tagBytes = ModbusValueCodec.Encode(tag, value);
 
-            Write(addressParts[0], tag.UnitID, tagBytes, writeCoil).GetAwaiter().GetResult();
+            Write(addressParts[0], tag.UnitID, tagBytes, writeCoil, ModbusValueCodec.EncodesWireOrder(tag)).GetAwaiter().GetResult();
         }
 
         /// <summary>
@@ -222,9 +223,9 @@
             _actionTags = actionTags;
         }
 
-        public string ExecuteAction(MethodState method, IList<object> inputArgs, ref IList<object> outputArgs)
+        private string ExecuteActionCore(MethodState method, IList<object> inputArgs, ref IList<object> outputArgs)
         {
-            string actionName = method?.BrowseName?.Name;
+            string actionName = method?.BrowseName.Name;
             if (string.IsNullOrEmpty(actionName) || (_actionTags == null) || !_actionTags.TryGetValue(actionName, out AssetTag tag))
             {
                 return $"No Modbus form found for action '{actionName}'.";
@@ -239,7 +240,7 @@
             {
                 // An action invocation is a Modbus write: reuse the property write path
                 // (entity dispatch, encoding, read-only rejection and function-code choice).
-                Write(tag, ResolveActionValue(tag, inputArgs));
+                WriteCore(tag, ResolveActionValue(tag, inputArgs));
                 return "ok";
             }
             catch (Exception ex)
@@ -263,6 +264,83 @@
             }
 
             throw new ArgumentException($"Action for entity '{tag.Entity}' requires an input value.");
+        }
+
+        /// <summary>
+        /// Reads several tags with as few Modbus requests as possible: tags of the same unit
+        /// and table whose ranges touch or overlap are read with one request (up to 125
+        /// registers or 2000 bits). A Modbus exception for a coalesced request (for example
+        /// an illegal address between two tags) makes its tags read one by one.
+        /// </summary>
+        public Task<IReadOnlyList<AssetTagResult>> ReadManyAsync(IReadOnlyList<AssetTag> tags, CancellationToken cancellationToken = default)
+        {
+            return ModbusBatch.ReadManyAsync(tags, ReadBlockAsync, ReadAsync, _ => !IsConnected, ex => ex is SlaveException, cancellationToken);
+        }
+
+        /// <summary>
+        /// Writes several tags with as few Modbus requests as possible: adjacent holding
+        /// registers (or coils) of the same unit are written with one request.
+        /// </summary>
+        public Task<IReadOnlyList<AssetTagResult>> WriteManyAsync(IReadOnlyList<AssetTag> tags, IReadOnlyList<object> values, CancellationToken cancellationToken = default)
+        {
+            return ModbusBatch.WriteManyAsync(tags, values, WriteBlockAsync, WriteAsync, _ => !IsConnected, ex => ex is SlaveException, cancellationToken);
+        }
+
+        private Task<byte[]> ReadBlockAsync(ModbusReadBlock block, CancellationToken cancellationToken)
+        {
+            lock (_lock)
+            {
+                IModbusMaster master = RequireMaster();
+                byte[] data = block.Table switch
+                {
+                    ModbusTable.HoldingRegister => ModbusValueCodec.RegistersToWireBytes(master.ReadHoldingRegisters(block.UnitId, block.Start, block.Quantity)),
+                    ModbusTable.InputRegister => ModbusValueCodec.RegistersToWireBytes(master.ReadInputRegisters(block.UnitId, block.Start, block.Quantity)),
+                    ModbusTable.Coil => ModbusValueCodec.CoilsToWireBytes(master.ReadCoils(block.UnitId, block.Start, block.Quantity)),
+                    _ => ModbusValueCodec.CoilsToWireBytes(master.ReadInputs(block.UnitId, block.Start, block.Quantity))
+                };
+
+                return Task.FromResult(data);
+            }
+        }
+
+        private Task WriteBlockAsync(ModbusWriteBlock block, CancellationToken cancellationToken)
+        {
+            lock (_lock)
+            {
+                IModbusMaster master = RequireMaster();
+                if (block.IsCoil)
+                {
+                    if (block.Coils.Length == 1)
+                    {
+                        master.WriteSingleCoil(block.UnitId, block.Start, block.Coils[0]);
+                    }
+                    else
+                    {
+                        master.WriteMultipleCoils(block.UnitId, block.Start, block.Coils);
+                    }
+                }
+                else if (block.Registers.Length == 1)
+                {
+                    master.WriteSingleRegister(block.UnitId, block.Start, block.Registers[0]);
+                }
+                else
+                {
+                    master.WriteMultipleRegisters(block.UnitId, block.Start, block.Registers);
+                }
+
+                return Task.CompletedTask;
+            }
+        }
+
+        private IModbusMaster RequireMaster()
+        {
+            if (_master == null)
+            {
+                IsConnected = false;
+                throw new InvalidOperationException("Modbus RTU asset " + (_serialPort?.PortName ?? string.Empty) + " is not connected.");
+            }
+
+            return _master;
         }
 
         private Task<byte[]> Read(string addressWithinAsset, byte unitID, string function, ushort count)
@@ -305,7 +383,7 @@
             }
         }
 
-        private Task Write(string addressWithinAsset, byte unitID, byte[] values, bool singleBitOnly)
+        private Task Write(string addressWithinAsset, byte unitID, byte[] values, bool singleBitOnly, bool valuesAreWireOrder)
         {
             lock (_lock)
             {
@@ -319,7 +397,6 @@
                 }
                 else
                 {
-                    // interpret incoming byte[] as host-endian UInt16 values, then send them as Modbus registers.
                     if (values == null) values = Array.Empty<byte>();
 
                     if ((values.Length % 2) != 0)
@@ -330,7 +407,10 @@
                     ushort[] regs = new ushort[values.Length / 2];
                     for (int i = 0; i < regs.Length; i++)
                     {
-                        regs[i] = BitConverter.ToUInt16(values, i * 2);
+                        int offset = i * 2;
+                        regs[i] = valuesAreWireOrder
+                            ? (ushort)((values[offset] << 8) | values[offset + 1])
+                            : BitConverter.ToUInt16(values, offset);
                     }
 
                     if (regs.Length == 1)
@@ -347,6 +427,42 @@
                     return Task.CompletedTask;
                 }
             }
+        }
+
+        public Task ConnectAsync(string ipAddress, int port, CancellationToken cancellationToken = default)
+        {
+            ConnectCore(ipAddress, port);
+            return Task.CompletedTask;
+        }
+
+        public Task DisconnectAsync(CancellationToken cancellationToken = default)
+        {
+            DisconnectCore();
+            return Task.CompletedTask;
+        }
+
+        public ValueTask DisposeAsync()
+        {
+            DisconnectCore();
+            return ValueTask.CompletedTask;
+        }
+
+        public Task<object> ReadAsync(AssetTag tag, CancellationToken cancellationToken = default)
+        {
+            return Task.FromResult(ReadCore(tag));
+        }
+
+        public Task WriteAsync(AssetTag tag, object value, CancellationToken cancellationToken = default)
+        {
+            WriteCore(tag, value);
+            return Task.CompletedTask;
+        }
+
+        public Task<AssetActionResult> ExecuteActionAsync(MethodState method, IList<object> inputArgs, CancellationToken cancellationToken = default)
+        {
+            IList<object> outputArgs = null;
+            string status = ExecuteActionCore(method, inputArgs, ref outputArgs);
+            return Task.FromResult(AssetActionResult.FromOutputs(status, outputArgs));
         }
     }
 }

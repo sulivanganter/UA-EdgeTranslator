@@ -5,6 +5,8 @@ namespace Opc.Ua.Edge.Translator.ProtocolDrivers
     using Opc.Ua.Edge.Translator.Models;
     using System;
     using System.Collections.Generic;
+    using System.Threading;
+    using System.Threading.Tasks;
 
     /// <summary>
     /// Test-only protocol driver. Backs every IProtocolDriver / IAsset method with
@@ -32,9 +34,13 @@ namespace Opc.Ua.Edge.Translator.ProtocolDrivers
 
         public string WoTBindingUri => MockBindingUri;
 
-        public IEnumerable<string> Discover() => _discoveredEndpoints;
+        public Task<IReadOnlyList<string>> DiscoverAsync(CancellationToken cancellationToken = default)
+            => Task.FromResult<IReadOnlyList<string>>(_discoveredEndpoints);
 
-        public ThingDescription BrowseAndGenerateTD(string assetName, string assetEndpoint)
+        public Task<ThingDescription> BrowseAndGenerateTDAsync(string assetName, string assetEndpoint, CancellationToken cancellationToken = default)
+            => Task.FromResult(BrowseAndGenerateTD(assetName, assetEndpoint));
+
+        private static ThingDescription BrowseAndGenerateTD(string assetName, string assetEndpoint)
         {
             if (string.IsNullOrWhiteSpace(assetName))
             {
@@ -49,7 +55,7 @@ namespace Opc.Ua.Edge.Translator.ProtocolDrivers
             return new ThingDescription
             {
                 Context = ["https://www.w3.org/2022/wot/td/v1.1"],
-                Id = "urn:" + assetName,
+                Id = ThingDescriptionId.FromAssetName(assetName),
                 SecurityDefinitions = new SecurityDefinitions { NosecSc = new NosecSc { Scheme = "nosec" } },
                 Security = ["nosec_sc"],
                 Type = ["Thing"],
@@ -91,8 +97,9 @@ namespace Opc.Ua.Edge.Translator.ProtocolDrivers
             };
         }
 
-        public IAsset CreateAndConnectAsset(ThingDescription td, out byte unitId)
+        public async Task<AssetConnection> CreateAndConnectAssetAsync(ThingDescription td, CancellationToken cancellationToken = default)
         {
+            byte unitId = 1;
             ArgumentNullException.ThrowIfNull(td);
 
             if (string.IsNullOrWhiteSpace(td.Base))
@@ -124,8 +131,8 @@ namespace Opc.Ua.Edge.Translator.ProtocolDrivers
             }
 
             MockAsset asset = new();
-            asset.Connect(uri.Host, uri.Port);
-            return asset;
+            await asset.ConnectAsync(uri.Host, uri.Port).ConfigureAwait(false);
+            return new AssetConnection(asset, unitId);
         }
 
         public AssetTag CreateTag(

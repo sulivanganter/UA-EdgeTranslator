@@ -1,8 +1,8 @@
-<Project Sdk="Microsoft.NET.Sdk.Web">
+﻿<Project Sdk="Microsoft.NET.Sdk.Web">
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFrameworks>net10.0;net10.0-windows;net10.0-windows10.0.26100.0</TargetFrameworks>
+    <TargetFrameworks>net11.0;net11.0-windows;net11.0-windows10.0.26100.0</TargetFrameworks>
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
     <AssemblyName>UAEdgeTranslator</AssemblyName>
     <RootNamespace>Opc.Ua.Edge.Translator</RootNamespace>
@@ -15,11 +15,14 @@
          central package management. -->
     <DockerfileContext>..</DockerfileContext>
     <DockerfileFile>Dockerfile</DockerfileFile>
+    <!-- Visual Studio's Debug (fast mode) container builds the first Dockerfile stage by
+         default, which is the copilot-cli download stage; build the runtime stage instead. -->
+    <DockerfileFastModeStage>base</DockerfileFastModeStage>
     <!-- F5 / "Docker" launch profile run arguments. We deliberately do NOT
          pass the privileged flag here. Drivers that need raw hardware access
          (LoRaWAN serial, Matter BLE, Modbus RTU) should add only the
          specific device or capability flags they need at deploy time. See README. -->
-    <DockerfileRunArguments>--network=host</DockerfileRunArguments>
+    <DockerfileRunArguments>-p 8081:8081 -p 4840:4840 -p 5000:5000 -p 5001:5001 -p 19520:19520 -p 19521:19521</DockerfileRunArguments>
     <Platforms>x64;x86</Platforms>
     <PlatformTarget Condition="'$(Platform)' == 'x86'">x86</PlatformTarget>
     <PlatformTarget Condition="'$(Platform)' != 'x86'">x64</PlatformTarget>
@@ -42,9 +45,13 @@
   </ItemGroup>
 
   <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.Hosting.WindowsServices" />
     <PackageReference Include="Microsoft.VisualStudio.Azure.Containers.Tools.Targets" />
+    <PackageReference Include="Newtonsoft.Json" />
     <PackageReference Include="OPCFoundation.NetStandard.Opc.Ua" />
     <PackageReference Include="OPCFoundation.NetStandard.Opc.Ua.Client.ComplexTypes" />
+    <PackageReference Include="OPCFoundation.NetStandard.Opc.Ua.WotCon.Server" />
+    <PackageReference Include="OPCFoundation.NetStandard.Opc.Ua.WotCon.Bindings" />
     <PackageReference Include="Serilog" />
     <PackageReference Include="Serilog.Extensions.Logging" />
     <PackageReference Include="Serilog.Sinks.Console" />
@@ -53,8 +60,27 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- The "Suggest projection" engine, shared with UA WoT Mapper. Private, so it doesn't flow
+         into the protocol drivers that reference this project: the driver loader would try to
+         load it from every driver folder. -->
+    <ProjectReference Include="..\ProjectionSuggestions\ProjectionSuggestions.csproj" PrivateAssets="all" />
+  </ItemGroup>
+
+  <ItemGroup>
     <Folder Include="nodesets\" />
     <Folder Include="settings\" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Form layout examples for the GitHub Copilot agent that generates the Thing Description of
+         an asset whose driver cannot browse it (Generation/BindingExamples.cs), one per scheme. -->
+    <EmbeddedResource Include="..\Samples\pac4200.td.jsonld" LogicalName="BindingExamples.modbus+tcp.td.jsonld" />
+    <EmbeddedResource Include="..\Samples\modbus-pac4200-sn123rtu.td.jsonld" LogicalName="BindingExamples.modbus+rtu.td.jsonld" />
+    <EmbeddedResource Include="..\Samples\HTTPClient.td.jsonld" LogicalName="BindingExamples.http.td.jsonld" />
+    <EmbeddedResource Include="..\Samples\AqaraSensorP2.td.jsonld" LogicalName="BindingExamples.matter.td.jsonld" />
+    <EmbeddedResource Include="..\Samples\DraginoLHT65N.td.jsonld" LogicalName="BindingExamples.lorawan.td.jsonld" />
+    <EmbeddedResource Include="..\Samples\KNX_Building.td.jsonld" LogicalName="BindingExamples.knx.td.jsonld" />
+    <EmbeddedResource Include="..\Samples\Mitsubishi_MC_PLC.td.jsonld" LogicalName="BindingExamples.mcp.td.jsonld" />
   </ItemGroup>
 
 </Project>

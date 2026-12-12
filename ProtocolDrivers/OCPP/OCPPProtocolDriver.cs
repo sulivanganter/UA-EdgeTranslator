@@ -1,4 +1,4 @@
-﻿namespace Opc.Ua.Edge.Translator.ProtocolDrivers
+namespace Opc.Ua.Edge.Translator.ProtocolDrivers
 {
     using Newtonsoft.Json;
     using OCPPCentralSystem.Models;
@@ -7,6 +7,8 @@
     using Serilog;
     using System;
     using System.Collections.Generic;
+    using System.Threading;
+    using System.Threading.Tasks;
 
     public class OCPPProtocolDriver: IProtocolDriver
     {
@@ -16,7 +18,7 @@
 
         private readonly OCPPCentralSystemAsset _ocppCentralSystem = new();
 
-        public IEnumerable<string> Discover()
+        public Task<IReadOnlyList<string>> DiscoverAsync(CancellationToken cancellationToken = default)
         {
             List<string> deviceList = new List<string>();
             try
@@ -32,17 +34,20 @@
                 Log.Logger.Error(ex, "Error during discovery of OCPP devices.");
             }
 
-            return deviceList;
+            return Task.FromResult<IReadOnlyList<string>>(deviceList);
         }
 
-        public ThingDescription BrowseAndGenerateTD(string assetName, string assetEndpoint)
+        public Task<ThingDescription> BrowseAndGenerateTDAsync(string assetName, string assetEndpoint, CancellationToken cancellationToken = default)
+            => Task.FromResult(BrowseAndGenerateTD(assetName, assetEndpoint));
+
+        private static ThingDescription BrowseAndGenerateTD(string assetName, string assetEndpoint)
         {
             string[] endpointParts = assetEndpoint.Split([':', '/']);
 
             ThingDescription td = new()
             {
                 Context = ["https://www.w3.org/2022/wot/td/v1.1"],
-                Id = "urn:" + assetName,
+                Id = ThingDescriptionId.FromAssetName(assetName),
                 SecurityDefinitions = new() { NosecSc = new NosecSc() { Scheme = "nosec" } },
                 Security = ["nosec_sc"],
                 Type = ["Thing"],
@@ -190,6 +195,7 @@
                         Observable = true,
                         Forms = new object[] {
                             new GenericForm() {
+                                Op = [Op.Readproperty, Op.Observeproperty],
                                 Type = TypeString.Float,
                                 Href = assetEndpoint + "?" + connector.ID.ToString()
                             }
@@ -203,7 +209,8 @@
                         Observable = true,
                         Forms = new object[] {
                             new GenericForm() {
-                                Type = TypeString.Float,
+                                Op = [Op.Readproperty, Op.Observeproperty],
+                                Type = TypeString.String,
                                 Href = assetEndpoint + "?" + connector.ID.ToString()
                             }
                         }
@@ -214,9 +221,9 @@
             return td;
         }
 
-        public IAsset CreateAndConnectAsset(ThingDescription td, out byte unitId)
+        public Task<AssetConnection> CreateAndConnectAssetAsync(ThingDescription td, CancellationToken cancellationToken = default)
         {
-            unitId = 1;
+            byte unitId = 1;
 
             string[] address = td.Base.Split([':', '/']);
             if ((address.Length != 4) || (address[0] != "ocpp"))
@@ -225,7 +232,7 @@
             }
 
             // in the case of OCPP, we don't check if we can reach the gateway as the gateway needs to contact us during onboarding
-            return _ocppCentralSystem;
+            return Task.FromResult(new AssetConnection(_ocppCentralSystem, unitId));
         }
 
         public AssetTag CreateTag(

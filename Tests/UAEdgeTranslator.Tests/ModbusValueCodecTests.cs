@@ -49,6 +49,24 @@ namespace Opc.Ua.Edge.Translator.Tests
         }
 
         [Fact]
+        public void UnsignedShort_decodes_values_above_short_max_without_sign_wrap()
+        {
+            byte[] wire = { 0xC3, 0x50 }; // 50000 in Modbus wire order [Hi][Lo]
+
+            object value = ModbusValueCodec.Decode(Tag("UnsignedShort", bigEndian: true), wire);
+
+            Assert.Equal((ushort)50000, Assert.IsType<ushort>(value));
+        }
+
+        [Fact]
+        public void UnsignedShort_encodes_to_a_single_register()
+        {
+            byte[] bytes = ModbusValueCodec.Encode(Tag("UnsignedShort", bigEndian: true), (ushort)50000);
+
+            Assert.Equal(new byte[] { 0xC3, 0x50 }, bytes);
+        }
+
+        [Fact]
         public void Byte_decodes_low_byte_of_register()
         {
             byte[] wire = BitConverter.GetBytes((ushort)0x00AB);
@@ -114,6 +132,22 @@ namespace Opc.Ua.Edge.Translator.Tests
             byte[] wire = { (byte)'H', (byte)'i', 0x00, 0x00 };
 
             Assert.Equal("Hi", Assert.IsType<string>(ModbusValueCodec.Decode(Tag("String"), wire)));
+        }
+
+        [Fact]
+        public void String_encodes_utf8_padded_to_whole_registers()
+        {
+            Assert.Equal(new byte[] { (byte)'H', (byte)'i' }, ModbusValueCodec.Encode(Tag("String"), "Hi"));
+            Assert.Equal(new byte[] { (byte)'a', (byte)'b', (byte)'c', 0x00 }, ModbusValueCodec.Encode(Tag("String"), "abc"));
+        }
+
+        [Fact]
+        public void String_encodes_null_as_no_registers_and_round_trips()
+        {
+            Assert.Empty(ModbusValueCodec.Encode(Tag("String"), null));
+
+            byte[] wire = ModbusValueCodec.Encode(Tag("String"), "Pump 7");
+            Assert.Equal("Pump 7", ModbusValueCodec.Decode(Tag("String"), wire));
         }
 
         [Fact]

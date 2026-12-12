@@ -1,10 +1,12 @@
-﻿namespace Opc.Ua.Edge.Translator.ProtocolDrivers
+namespace Opc.Ua.Edge.Translator.ProtocolDrivers
 {
     using Newtonsoft.Json;
     using Opc.Ua.Edge.Translator.Interfaces;
     using Opc.Ua.Edge.Translator.Models;
     using System;
     using System.Collections.Generic;
+    using System.Threading;
+    using System.Threading.Tasks;
     using System.Linq;
 
     public class MatterProtocolDriver: IProtocolDriver
@@ -15,30 +17,20 @@
 
         private readonly MatterControllerAsset _matterController = new();
 
-        public IEnumerable<string> Discover()
+        public Task<IReadOnlyList<string>> DiscoverAsync(CancellationToken cancellationToken = default)
         {
-            return _matterController._fabric.Nodes.Select(n => n.Key.ToString()).ToList();
+            return Task.FromResult<IReadOnlyList<string>>(_matterController._fabric.Nodes.Select(n => n.Key.ToString()).ToList());
         }
 
-        public ThingDescription BrowseAndGenerateTD(string assetName, string assetEndpoint)
+        /// <summary>The driver does not read the clusters of a device, so its Thing Description must be provided.</summary>
+        public Task<ThingDescription> BrowseAndGenerateTDAsync(string assetName, string assetEndpoint, CancellationToken cancellationToken = default)
         {
-            return new ThingDescription()
-            {
-                Context = ["https://www.w3.org/2022/wot/td/v1.1"],
-                Id = "urn:" + assetName,
-                SecurityDefinitions = new() { NosecSc = new NosecSc() { Scheme = "nosec" } },
-                Security = ["nosec_sc"],
-                Type = ["Thing"],
-                Name = assetName,
-                Base = assetEndpoint,
-                Title = assetName,
-                Properties = new Dictionary<string, Property>(),
-                Actions = new Dictionary<string, TDAction>()
-            };
+            return Task.FromException<ThingDescription>(new NotImplementedException("Matter devices cannot be browsed for their clusters yet, so a WoT Thing Description must be provided for them."));
         }
 
-        public IAsset CreateAndConnectAsset(ThingDescription td, out byte unitId)
+        public async Task<AssetConnection> CreateAndConnectAssetAsync(ThingDescription td, CancellationToken cancellationToken = default)
         {
+            byte unitId = 1;
             unitId = 1;
 
             string[] address = td.Base.Split(['/']);
@@ -48,10 +40,9 @@
             }
 
             // check if we can reach the Matter asset
-            _matterController.Connect(td.Base, 0);
+            await _matterController.ConnectAsync(td.Base, 0, cancellationToken).ConfigureAwait(false);
 
-
-            return _matterController;
+            return new AssetConnection(_matterController, unitId);
         }
 
         public AssetTag CreateTag(

@@ -7,6 +7,8 @@ namespace Opc.Ua.Edge.Translator.ProtocolDrivers
     using System;
     using System.Collections.Generic;
     using System.Net.Http;
+    using System.Threading;
+    using System.Threading.Tasks;
 
     /// <summary>
     /// Protocol driver for DMTF Redfish (REST over HTTPS) used for out-of-band
@@ -39,21 +41,21 @@ namespace Opc.Ua.Edge.Translator.ProtocolDrivers
         // Redfish is JSON-over-HTTP; reuse the W3C HTTP WoT binding template URI.
         public string WoTBindingUri => "https://www.w3.org/2011/http";
 
-        public IEnumerable<string> Discover()
+        public Task<IReadOnlyList<string>> DiscoverAsync(CancellationToken cancellationToken = default)
         {
             // Redfish discovery via SSDP (UPnP search target
             // urn:dmtf-org:service:redfish-rest:1) requires UDP multicast and
             // is out of scope of the in-process driver. Onboard a Redfish
             // service by providing its base URL explicitly.
-            return new List<string>();
+            return Task.FromResult<IReadOnlyList<string>>(Array.Empty<string>());
         }
 
-        public ThingDescription BrowseAndGenerateTD(string assetName, string assetEndpoint)
+        public async Task<ThingDescription> BrowseAndGenerateTDAsync(string assetName, string assetEndpoint, CancellationToken cancellationToken = default)
         {
             ThingDescription td = new()
             {
                 Context = ["https://www.w3.org/2022/wot/td/v1.1"],
-                Id = "urn:" + assetName,
+                Id = ThingDescriptionId.FromAssetName(assetName),
                 SecurityDefinitions = new() { NosecSc = new NosecSc() { Scheme = "nosec" } },
                 Security = ["nosec_sc"],
                 Type = ["Thing"],
@@ -77,7 +79,7 @@ namespace Opc.Ua.Edge.Translator.ProtocolDrivers
             asset.ApplyAuthFromEnvironment(client);
 
             // 1) Service root.
-            JObject serviceRoot = SafeGetJson(client, "redfish/v1/");
+            JObject serviceRoot = await SafeGetJsonAsync(client, "redfish/v1/", cancellationToken).ConfigureAwait(false);
             if (serviceRoot == null)
             {
                 return td;
@@ -86,7 +88,7 @@ namespace Opc.Ua.Edge.Translator.ProtocolDrivers
             // 2) Walk Systems collection and emit one Property per common O-PAS
             //    PP attribute exposed by the first System member.
             string systemsHref = serviceRoot["Systems"]?["@odata.id"]?.ToString();
-            string firstSystemHref = ResolveFirstMemberHref(client, systemsHref);
+            string firstSystemHref = await ResolveFirstMemberHrefAsync(client, systemsHref, cancellationToken).ConfigureAwait(false);
             if (!string.IsNullOrWhiteSpace(firstSystemHref))
             {
                 AddProperty(td, "PowerState", TypeEnum.String, TypeString.String, true, firstSystemHref + "#/PowerState");
@@ -120,6 +122,7 @@ namespace Opc.Ua.Edge.Translator.ProtocolDrivers
                         new GenericForm
                         {
                             Href = firstSystemHref + "/Actions/ComputerSystem.Reset",
+                            Op = [Op.Invokeaction],
                             Type = TypeString.String,
                             PollingTime = 0
                         }
@@ -129,7 +132,7 @@ namespace Opc.Ua.Edge.Translator.ProtocolDrivers
 
             // 3) Managers collection: clock and firmware version (PP-F-003).
             string managersHref = serviceRoot["Managers"]?["@odata.id"]?.ToString();
-            string firstManagerHref = ResolveFirstMemberHref(client, managersHref);
+            string firstManagerHref = await ResolveFirstMemberHrefAsync(client, managersHref, cancellationToken).ConfigureAwait(false);
             if (!string.IsNullOrWhiteSpace(firstManagerHref))
             {
                 AddProperty(td, "ManagerFirmwareVersion", TypeEnum.String, TypeString.String, true, firstManagerHref + "#/FirmwareVersion");
@@ -139,7 +142,7 @@ namespace Opc.Ua.Edge.Translator.ProtocolDrivers
 
             // 4) Chassis collection: overall hardware health.
             string chassisHref = serviceRoot["Chassis"]?["@odata.id"]?.ToString();
-            string firstChassisHref = ResolveFirstMemberHref(client, chassisHref);
+            string firstChassisHref = await ResolveFirstMemberHrefAsync(client, chassisHref, cancellationToken).ConfigureAwait(false);
             if (!string.IsNullOrWhiteSpace(firstChassisHref))
             {
                 AddProperty(td, "ChassisHealth", TypeEnum.String, TypeString.String, true, firstChassisHref + "#/Status/Health");
@@ -149,9 +152,9 @@ namespace Opc.Ua.Edge.Translator.ProtocolDrivers
             return td;
         }
 
-        public IAsset CreateAndConnectAsset(ThingDescription td, out byte unitId)
+        public async Task<AssetConnection> CreateAndConnectAssetAsync(ThingDescription td, CancellationToken cancellationToken = default)
         {
-            unitId = 1; // not used for Redfish
+            byte unitId = 1; // not used for Redfish
 
             Uri uri;
             try
@@ -172,9 +175,9 @@ namespace Opc.Ua.Edge.Translator.ProtocolDrivers
             string normalized = NormalizeBase(td.Base);
 
             RedfishAsset asset = new();
-            asset.Connect(normalized, 0);
+            await asset.ConnectAsync(normalized, 0, cancellationToken).ConfigureAwait(false);
 
-            return asset;
+            return new AssetConnection(asset, unitId);
         }
 
         public AssetTag CreateTag(
@@ -230,14 +233,14 @@ namespace Opc.Ua.Edge.Translator.ProtocolDrivers
             return $"{httpScheme}://{authority}";
         }
 
-        private static string ResolveFirstMemberHref(HttpClient client, string collectionHref)
+        private static async Task<string> ResolveFirstMemberHrefAsync(HttpClient client, string collectionHref, CancellationToken cancellationToken)
         {
             if (string.IsNullOrWhiteSpace(collectionHref))
             {
                 return null;
             }
 
-            JObject collection = SafeGetJson(client, collectionHref.TrimStart('/'));
+            JObject collection = await SafeGetJsonAsync(client, collectionHref.TrimStart('/'), cancellationToken).ConfigureAwait(false);
             var members = collection?["Members"] as JArray;
             if (members == null || members.Count == 0)
             {
@@ -247,20 +250,20 @@ namespace Opc.Ua.Edge.Translator.ProtocolDrivers
             return members[0]?["@odata.id"]?.ToString();
         }
 
-        private static JObject SafeGetJson(HttpClient client, string relativeUrl)
+        private static async Task<JObject> SafeGetJsonAsync(HttpClient client, string relativeUrl, CancellationToken cancellationToken)
         {
             try
             {
-                var response = client.GetAsync(relativeUrl).GetAwaiter().GetResult();
+                using var response = await client.GetAsync(relativeUrl, cancellationToken).ConfigureAwait(false);
                 if (!response.IsSuccessStatusCode)
                 {
                     return null;
                 }
 
-                string json = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+                string json = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
                 return JObject.Parse(json);
             }
-            catch (Exception)
+            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
             {
                 return null;
             }

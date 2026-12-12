@@ -5,6 +5,7 @@
 #endif
     using Newtonsoft.Json;
     using Opc.Ua.Edge.Translator.Models;
+    using Opc.Ua.Edge.Translator.ProtocolDrivers;
     using Opc.Ua.Export;
     using System;
     using System.Collections.Generic;
@@ -45,10 +46,14 @@
                     ImportTwinCAT(filename);
                 }
 
-                if (filename.ToLower().EndsWith(".csv"))
+                // A GX Works3 label export is a .csv or a Unicode .txt; other .csv files are Rockwell or Modbus.
+                if (filename.ToLower().EndsWith(".csv") || filename.ToLower().EndsWith(".txt"))
                 {
-                    ImportCSVFromRockwell(filename);
-                    ImportCSVFromAzureForModbus(filename);
+                    if (!ImportGxWorks3Labels(filename) && filename.ToLower().EndsWith(".csv"))
+                    {
+                        ImportCSVFromRockwell(filename);
+                        ImportCSVFromAzureForModbus(filename);
+                    }
                 }
 
                 // TIA Portal project files (V15.1 uses ap15_1, V16..V21 use ap16..ap21).
@@ -146,463 +151,49 @@
             }
         }
 
-        private static void ImportCSVFromRockwell(string filename)
+        /// <summary>Imports a GX Works3 global label export; false when the file is not one.</summary>
+        private static bool ImportGxWorks3Labels(string filename)
         {
-            string[] allLines = File.ReadAllLines(filename);
-
-            ThingDescription td = new ThingDescription()
+            GxWorks3LabelImporter.Result result = GxWorks3LabelImporter.Import(filename);
+            if (result == null)
             {
-                Context = new string[1] { "https://www.w3.org/2022/wot/td/v1.1" },
-                Id = "urn:" + Path.GetFileNameWithoutExtension(filename),
-                SecurityDefinitions = new SecurityDefinitions() { NosecSc = new NosecSc() { Scheme = "nosec" } },
-                Security = new string[1] { "nosec_sc" },
-                Type = new string[1] { "tm:ThingModel" },
-                Name = "{{name}}",
-                Base = "eip://{{address}}:{{port}}",
-                Title = Path.GetFileNameWithoutExtension(filename),
-                Properties = new Dictionary<string, Property>(),
-                Actions = new Dictionary<string, TDAction>()
-            };
-
-            // First pass: collect all TAG rows and build a map of tag name -> datatype.
-            // Also collect COMMENT rows to infer UDT field names from specifier paths.
-            // tag key = "scope:name" for scoped tags, ":name" for controller-scoped.
-            var tagDataTypes = new Dictionary<string, string>();
-            var tagDescriptions = new Dictionary<string, string>();
-            var tagScopes = new Dictionary<string, string>();
-
-            // UDT field inference: for each UDT type name, collect discovered field names
-            // and their inferred types from COMMENT specifier paths.
-            // Key = UDT type name (e.g., "MachineUDT"), Value = dict of field name -> inferred type.
-            var udtFieldsByType = new Dictionary<string, Dictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
-
-            foreach (string line in allLines)
-            {
-                string[] tokens = ParseCsvLine(line);
-
-                if (tokens.Length > 6 && tokens[0] == "TAG")
-                {
-                    string scope = tokens[1];
-                    string name = tokens[2];
-                    string description = StripQuotes(tokens[3]);
-                    string datatype = StripQuotes(tokens[4]);
-                    string key = scope + ":" + name;
-
-                    tagDataTypes[key] = datatype;
-                    tagDescriptions[key] = description;
-                    tagScopes[key] = scope;
-                }
-                else if (tokens.Length > 5 && tokens[0] == "COMMENT")
-                {
-                    string scope = tokens[1];
-                    string tagName = tokens[2];
-                    string description = StripQuotes(tokens[3]);
-                    string specifier = StripQuotes(tokens[5]);
-
-                    // Look up the tag to find its UDT type
-                    string tagKey = scope + ":" + tagName;
-                    if (!tagDataTypes.TryGetValue(tagKey, out string tagDataType))
-                    {
-                        continue;
-                    }
-
-                    // Extract the base UDT type name (strip array dimensions like "MachineUDT[10]" -> "MachineUDT")
-                    string baseTypeName = StripArrayDimension(tagDataType);
-
-                    if (IsPrimitiveType(baseTypeName))
-                    {
-                        // COMMENT on a primitive (e.g., DINT bit comments) — not a UDT field
-                        continue;
-                    }
-
-                    // Parse the specifier to extract the first-level field name.
-                    // Specifier examples:
-                    //   "mMachineUDT.INTERLOCKS.0"      -> field "INTERLOCKS"
-                    //   "LineWorkcell.IDEALCT"           -> field "IDEALCT"
-                    //   "mStepControl[1].CONTROL.1"      -> field "CONTROL" (inside StepLogic UDT)
-                    //   "LineData[0].INTERLOCKS.0"        -> field "INTERLOCKS" (inside MachineUDT)
-                    string fieldPath = ExtractFieldPath(specifier, tagName);
-                    if (string.IsNullOrEmpty(fieldPath))
-                    {
-                        continue;
-                    }
-
-                    // Get the first-level field name (before any further dots or bit indices)
-                    string fieldName = fieldPath.Split('.')[0];
-
-                    // Infer the field type from the subsequent path segments:
-                    // - If there's a bit index (e.g., "INTERLOCKS.0") -> DINT
-                    // - Otherwise we can't determine the type from the CSV -> leave as unknown
-                    string inferredType = InferFieldType(fieldPath);
-
-                    if (!udtFieldsByType.TryGetValue(baseTypeName, out var fields))
-                    {
-                        fields = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-                        udtFieldsByType[baseTypeName] = fields;
-                    }
-
-                    // Only set type if we inferred one, don't overwrite a known type with unknown
-                    if (!fields.ContainsKey(fieldName))
-                    {
-                        fields[fieldName] = inferredType;
-                    }
-                    else if (fields[fieldName] == null && inferredType != null)
-                    {
-                        fields[fieldName] = inferredType;
-                    }
-                }
+                return false;
             }
 
-            // Second pass: build UDT structure definitions from inferred fields.
-            // These have no byte offsets (offsets are 0) — to be resolved at runtime.
-            var udtStructDefs = new Dictionary<string, EIPStructureDefinition>(StringComparer.OrdinalIgnoreCase);
-
-            foreach (var kvp in udtFieldsByType)
+            foreach (string skipped in result.Skipped)
             {
-                string typeName = kvp.Key;
-                var fields = kvp.Value;
-
-                var eipFields = new List<EIPFieldDefinition>();
-                foreach (var field in fields)
-                {
-                    // Check if this field's inferred type is itself a known UDT
-                    bool fieldIsUdt = field.Value != null &&
-                        !IsPrimitiveType(field.Value) &&
-                        udtFieldsByType.ContainsKey(field.Value);
-
-                    eipFields.Add(new EIPFieldDefinition {
-                        Name = field.Key,
-                        Type = fieldIsUdt ? null : (field.Value != null ? "xsd:" + field.Value : null),
-                        Offset = 0, // unknown from CSV — resolved at runtime
-                        StructureDefinition = fieldIsUdt ? GetOrCreateStructDef(field.Value, udtFieldsByType, udtStructDefs) : null
-                    });
-                }
-
-                udtStructDefs[typeName] = new EIPStructureDefinition {
-                    TypeName = typeName,
-                    Fields = eipFields.ToArray()
-                };
+                Console.WriteLine("GX Works3 labels: skipped " + skipped);
             }
 
-            // Third pass: create TD properties from TAG rows.
-            foreach (string line in allLines)
-            {
-                string[] tokens = ParseCsvLine(line);
+            Console.WriteLine($"GX Works3 labels: {result.ThingModel.Properties.Count} properties, {result.Skipped.Count} labels skipped; mcpv:series is {McSettings.SeriesName(result.Series)}, change it for another series.");
 
-                // ignore everything but tags in the form TYPE,SCOPE,NAME,DESCRIPTION,DATATYPE,SPECIFIER,ATTRIBUTES, where TYPE must be "TAG"
-                if (tokens.Length <= 6 || tokens[0] != "TAG")
-                {
-                    continue;
-                }
-
-                string scope = tokens[1];
-                string name = tokens[2];
-                string description = StripQuotes(tokens[3]);
-                string datatype = StripQuotes(tokens[4]);
-
-                // Build the fully-qualified property name: scope.name for scoped tags
-                string propertyName = string.IsNullOrEmpty(scope) ? name : scope + "." + name;
-
-                // Strip array dimension for type lookup
-                string baseTypeName = StripArrayDimension(datatype);
-
-                if (IsPrimitiveType(baseTypeName))
-                {
-                    // Primitive tag — use EIPForm with EIP-specific type strings
-                    EIPForm form = new EIPForm() {
-                        Href = propertyName,
-                        Op = new[] { Op.Readproperty, Op.Observeproperty, Op.Writeproperty },
-                        PollingTime = 1000
-                    };
-
-                    Property property = new Property()
-                    {
-                        ReadOnly = false,
-                        Observable = true,
-                        Forms = new[] { form }
-                    };
-
-                    switch (baseTypeName.ToUpper())
-                    {
-                        case "REAL":
-                            form.Type = EIPTypeString.REAL;
-                            property.Type = TypeEnum.Number;
-                            break;
-                        case "LREAL":
-                            form.Type = EIPTypeString.LREAL;
-                            property.Type = TypeEnum.Number;
-                            break;
-                        case "DINT":
-                            form.Type = EIPTypeString.DINT;
-                            property.Type = TypeEnum.Integer;
-                            break;
-                        case "INT":
-                            form.Type = EIPTypeString.INT;
-                            property.Type = TypeEnum.Integer;
-                            break;
-                        case "SINT":
-                            form.Type = EIPTypeString.SINT;
-                            property.Type = TypeEnum.Integer;
-                            break;
-                        case "LINT":
-                            form.Type = EIPTypeString.LINT;
-                            property.Type = TypeEnum.Integer;
-                            break;
-                        case "UDINT":
-                            form.Type = EIPTypeString.UDINT;
-                            property.Type = TypeEnum.Integer;
-                            break;
-                        case "UINT":
-                            form.Type = EIPTypeString.UINT;
-                            property.Type = TypeEnum.Integer;
-                            break;
-                        case "USINT":
-                            form.Type = EIPTypeString.USINT;
-                            property.Type = TypeEnum.Integer;
-                            break;
-                        case "ULINT":
-                            form.Type = EIPTypeString.ULINT;
-                            property.Type = TypeEnum.Integer;
-                            break;
-                        case "BOOL":
-                            form.Type = EIPTypeString.BOOL;
-                            property.Type = TypeEnum.Boolean;
-                            break;
-                        case "STRING":
-                            form.Type = EIPTypeString.STRING;
-                            property.Type = TypeEnum.String;
-                            break;
-                        default:
-                            // TIMER, COUNTER, FBD_TIMER — skip
-                            continue;
-                    }
-
-                    if (!td.Properties.ContainsKey(propertyName))
-                    {
-                        td.Properties.Add(propertyName, property);
-                    }
-                }
-                else
-                {
-                    // Recursively build the structure definition, resolving nested UDTs.
-                    // Unlike BrowseAndGenerateTD() which reads live UDT metadata from the PLC
-                    // via @udt/{id}, here we use the fields inferred from COMMENT rows.
-                    // Fields without COMMENT entries will be missing — they are resolved at
-                    // runtime by the protocol driver's ResolveUdtDefinition().
-                    EIPStructureDefinition structDef = GetOrCreateStructDef(baseTypeName, udtFieldsByType, udtStructDefs);
-
-                    Console.WriteLine($"CSV Tag: {propertyName} -> UDT '{structDef.TypeName}' with {structDef.Fields?.Length ?? 0} inferred field(s)");
-
-                    if (structDef.Fields != null)
-                    {
-                        foreach (var field in structDef.Fields)
-                        {
-                            if (field.StructureDefinition != null)
-                            {
-                                Console.WriteLine($"  Field: {field.Name} -> nested UDT '{field.StructureDefinition.TypeName}' (offset resolved at runtime)");
-                            }
-                            else
-                            {
-                                Console.WriteLine($"  Field: {field.Name} type={field.Type ?? "unknown"} (offset resolved at runtime)");
-                            }
-                        }
-                    }
-
-                    string assetNamespaceUri = "http://opcfoundation.org/UA/{{name}}/";
-
-                    EIPForm form = new EIPForm() {
-                        Href = propertyName,
-                        Op = new[] { Op.Readproperty, Op.Observeproperty, Op.Writeproperty },
-                        PollingTime = 1000,
-                        StructureDefinition = structDef
-                    };
-
-                    Property property = new Property() {
-                        Type = TypeEnum.Object,
-                        ReadOnly = false,
-                        Observable = true,
-                        OpcUaType = $"nsu={assetNamespaceUri};s={baseTypeName}Type",
-                        Forms = new[] { form }
-                    };
-
-                    if (!td.Properties.ContainsKey(propertyName))
-                    {
-                        td.Properties.Add(propertyName, property);
-                    }
-                }
-            }
-
-            if (td.Properties.Count > 0)
+            if (result.ThingModel.Properties.Count > 0)
             {
                 File.WriteAllText(
-                    Path.Combine(Directory.GetCurrentDirectory(),
-                    Path.GetFileNameWithoutExtension(filename) + ".tm.jsonld"),
-                    JsonConvert.SerializeObject(td, Newtonsoft.Json.Formatting.Indented));
+                    Path.Combine(Directory.GetCurrentDirectory(), Path.GetFileNameWithoutExtension(filename) + ".tm.jsonld"),
+                    GxWorks3LabelImporter.Serialize(result));
             }
+
+            return true;
         }
 
-        // Known Rockwell primitive / built-in types that should NOT be treated as UDTs.
-        private static readonly HashSet<string> PrimitiveTypes = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        private static void ImportCSVFromRockwell(string filename)
         {
-            "REAL", "LREAL", "DINT", "INT", "SINT", "LINT",
-            "BOOL", "STRING", "UDINT", "UINT", "USINT", "ULINT",
-            "TIMER", "COUNTER", "FBD_TIMER"
-        };
+            RockwellCsvImporter.Result result = RockwellCsvImporter.Import(filename);
 
-        /// <summary>
-        /// Checks if a datatype name is a known Rockwell primitive / built-in type.
-        /// </summary>
-        private static bool IsPrimitiveType(string typeName)
-        {
-            return PrimitiveTypes.Contains(typeName);
-        }
-
-        /// <summary>
-        /// Strips array dimension from a datatype string.
-        /// E.g., "MachineUDT[10]" -> "MachineUDT", "REAL[10]" -> "REAL", "DINT" -> "DINT".
-        /// </summary>
-        private static string StripArrayDimension(string datatype)
-        {
-            int bracketIdx = datatype.IndexOf('[');
-            return bracketIdx >= 0 ? datatype.Substring(0, bracketIdx) : datatype;
-        }
-
-        /// <summary>
-        /// Removes surrounding double-quotes from a CSV token.
-        /// </summary>
-        private static string StripQuotes(string value)
-        {
-            if (value.Length >= 2 && value[0] == '"' && value[value.Length - 1] == '"')
+            foreach (string skipped in result.Skipped)
             {
-                return value.Substring(1, value.Length - 2);
+                Console.WriteLine("Rockwell CSV: skipped " + skipped);
             }
 
-            return value;
-        }
+            Console.WriteLine($"Rockwell CSV: {result.ThingModel.Properties.Count} properties, {result.Skipped.Count} tags skipped.");
 
-        /// <summary>
-        /// Extracts the field path from a COMMENT specifier relative to the tag name.
-        /// For "mMachineUDT.INTERLOCKS.0" with tag "mMachineUDT", returns "INTERLOCKS.0".
-        /// For "LineData[0].INTERLOCKS.0" with tag "LineData", returns "INTERLOCKS.0".
-        /// Returns null if the specifier doesn't contain a field path.
-        /// </summary>
-        private static string ExtractFieldPath(string specifier, string tagName)
-        {
-            if (string.IsNullOrEmpty(specifier))
+            if (result.ThingModel.Properties.Count > 0)
             {
-                return null;
+                File.WriteAllText(
+                    Path.Combine(Directory.GetCurrentDirectory(), Path.GetFileNameWithoutExtension(filename) + ".tm.jsonld"),
+                    RockwellCsvImporter.Serialize(result.ThingModel));
             }
-
-            // The specifier starts with the tag name, optionally followed by array indices,
-            // then a dot and the field path. E.g.:
-            //   "tagName.FIELD.sub"          -> "FIELD.sub"
-            //   "tagName[0].FIELD.sub"       -> "FIELD.sub"
-            //   "tagName[0].FIELD.0"         -> "FIELD.0"
-
-            // Build a regex to match: tagName (\[\d+\])? \.(.+)
-            string escaped = Regex.Escape(tagName);
-            var match = Regex.Match(specifier, @"^" + escaped + @"(?:\[\d+\])?\.(.*)", RegexOptions.IgnoreCase);
-
-            return match.Success ? match.Groups[1].Value : null;
-        }
-
-        /// <summary>
-        /// Infers the Rockwell type of a UDT field from the remaining field path.
-        /// - "INTERLOCKS.0" (ends with a numeric bit index after a DINT field) -> "DINT"
-        /// - "IDEALCT" (simple name, no sub-path) -> null (unknown, needs runtime resolution)
-        /// - "CONTROL.1" -> "DINT" (bit-level access to an integer field)
-        /// </summary>
-        private static string InferFieldType(string fieldPath)
-        {
-            string[] parts = fieldPath.Split('.');
-
-            if (parts.Length >= 2)
-            {
-                // If the last segment is a number, it's a bit index into a DINT
-                if (int.TryParse(parts[parts.Length - 1], out _))
-                {
-                    return "DINT";
-                }
-
-                // Multiple non-numeric segments suggest a nested UDT field path
-                // Return the first field name as potentially a nested UDT — can't determine from CSV
-                return null;
-            }
-
-            // Single segment — the field exists but we can't determine its type from comments alone
-            return null;
-        }
-
-        /// <summary>
-        /// Gets or creates an EIPStructureDefinition for a UDT type, handling
-        /// recursive nesting by looking up inferred fields.
-        /// </summary>
-        private static EIPStructureDefinition GetOrCreateStructDef(
-            string typeName,
-            Dictionary<string, Dictionary<string, string>> udtFieldsByType,
-            Dictionary<string, EIPStructureDefinition> udtStructDefs)
-        {
-            if (udtStructDefs.TryGetValue(typeName, out var existing))
-            {
-                return existing;
-            }
-
-            if (!udtFieldsByType.TryGetValue(typeName, out var fields))
-            {
-                var stub = new EIPStructureDefinition { TypeName = typeName, Fields = new EIPFieldDefinition[0] };
-                udtStructDefs[typeName] = stub;
-                return stub;
-            }
-
-            // Create a placeholder first to handle circular references
-            var def = new EIPStructureDefinition { TypeName = typeName };
-            udtStructDefs[typeName] = def;
-
-            var eipFields = new List<EIPFieldDefinition>();
-            foreach (var field in fields)
-            {
-                bool fieldIsUdt = field.Value != null &&
-                                  !IsPrimitiveType(field.Value) &&
-                                  udtFieldsByType.ContainsKey(field.Value);
-
-                eipFields.Add(new EIPFieldDefinition
-                {
-                    Name = field.Key,
-                    Type = fieldIsUdt ? null : (field.Value != null ? "xsd:" + field.Value : null),
-                    Offset = 0, // offsets are read from the PLC at runtime
-                    StructureDefinition = fieldIsUdt ? GetOrCreateStructDef(field.Value, udtFieldsByType, udtStructDefs) : null
-                });
-            }
-
-            def.Fields = eipFields.ToArray();
-            return def;
-        }
-
-        /// <summary>
-        /// Parses a CSV line handling quoted fields that may contain commas.
-        /// RSLogix 5000 CSV uses double-quotes for fields containing commas or special chars.
-        /// </summary>
-        private static string[] ParseCsvLine(string line)
-        {
-            var tokens = new List<string>();
-            bool inQuotes = false;
-            int start = 0;
-
-            for (int i = 0; i < line.Length; i++)
-            {
-                if (line[i] == '"')
-                {
-                    inQuotes = !inQuotes;
-                }
-                else if (line[i] == ',' && !inQuotes)
-                {
-                    tokens.Add(line.Substring(start, i - start));
-                    start = i + 1;
-                }
-            }
-
-            tokens.Add(line.Substring(start));
-            return tokens.ToArray();
         }
 
         private static void ImportTwinCAT(string filename)
@@ -616,37 +207,42 @@
 
             ThingDescription td = new ThingDescription()
             {
-                Context = new string[1] { "https://www.w3.org/2022/wot/td/v1.1" },
+                Context = new object[2] { "https://www.w3.org/2022/wot/td/v1.1", new Dictionary<string, string> { { AdsForm.Prefix, AdsForm.BindingNamespace } } },
                 Id = "urn:" + Path.GetFileNameWithoutExtension(filename),
                 SecurityDefinitions = new SecurityDefinitions() { NosecSc = new NosecSc() { Scheme = "nosec" } },
                 Security = new string[1] { "nosec_sc" },
                 Type = new string[1] { "tm:ThingModel" },
                 Name = "{{name}}",
-                Base = "ads://{{address}}:{{port}}",
+                // W3C WoT ADS binding: the PLC host, its AMS Net ID (usually address.1.1) and the AMS port of the PLC runtime (851)
+                Base = "ads://{{address}}/{{amsNetId}}:{{amsPort}}/",
                 Title = twinCAT.Modules.Module.Name,
                 Properties = new Dictionary<string, Property>(),
                 Actions = new Dictionary<string, TDAction>()
             };
 
+            Dictionary<string, AdsDataTypeInfo> dataTypes = AdsDataTypeInfo.ByName(DataTypesOf(twinCAT));
+
             foreach (Symbol symbol in twinCAT.Modules.Module.DataAreas.DataArea.Symbol)
             {
                 string propertyName = symbol.Name;
+                long byteSize = symbol.BitSize / 8;
 
-                GenericForm form = new GenericForm()
-                {
-                    Href = propertyName + "?" + symbol.BitSize/8,
-                    Op = new Op[2] { Op.Readproperty, Op.Observeproperty },
-                    PollingTime = 1000,
-                    Type = TypeString.Float
-                };
+                // an array carries its element type as BaseType and its dimensions as ArrayInfo
+                List<string> skipped = new List<string>();
+                Property property = null;
+                bool mapped = (symbol.BitSize % 8 == 0)
+                    && AdsTypeMapping.TryCreateProperty(propertyName, TypeNameOf(symbol.BaseType?.Text, symbol.ArrayInfo), byteSize, dataTypes, td.Name, out property, skipped);
 
-                Property property = new Property()
+                if (!mapped)
                 {
-                    Type = TypeEnum.Number,
-                    ReadOnly = true,
-                    Observable = true,
-                    Forms = new object[1] { form }
-                };
+                    Console.WriteLine($"Skipping TwinCAT symbol '{symbol.Name}' of type '{symbol.BaseType?.Text}': not an elementary type, structure or one-dimensional array the Beckhoff driver can read.");
+                    continue;
+                }
+
+                foreach (string member in skipped)
+                {
+                    Console.WriteLine($"TwinCAT symbol '{symbol.Name}': the member {member} is not described, since the ADS binding has no mapping for it.");
+                }
 
                 if (!td.Properties.ContainsKey(propertyName))
                 {
@@ -654,7 +250,60 @@
                 }
             }
 
-            File.WriteAllText(Path.Combine(Directory.GetCurrentDirectory(), Path.GetFileNameWithoutExtension(filename) + ".tm.jsonld"), JsonConvert.SerializeObject(td, Newtonsoft.Json.Formatting.Indented));
+            File.WriteAllText(
+                Path.Combine(Directory.GetCurrentDirectory(), Path.GetFileNameWithoutExtension(filename) + ".tm.jsonld"),
+                JsonConvert.SerializeObject(td, Newtonsoft.Json.Formatting.Indented, new JsonSerializerSettings { NullValueHandling = NullValueHandling.Ignore }));
+        }
+
+        /// <summary>The type name of a TMC symbol or member: an array as ARRAY [lower..upper, ...] OF its element type.</summary>
+        private static string TypeNameOf(string baseType, List<ArrayInfo> arrayInfo)
+        {
+            if ((baseType == null) || (arrayInfo == null) || (arrayInfo.Count == 0))
+            {
+                return baseType;
+            }
+
+            List<string> dimensions = new List<string>();
+            foreach (ArrayInfo dimension in arrayInfo)
+            {
+                dimensions.Add($"{dimension.LBound}..{(long)dimension.LBound + dimension.Elements - 1}");
+            }
+
+            return $"ARRAY [{string.Join(", ", dimensions)}] OF {baseType}";
+        }
+
+        /// <summary>The data types of a TMC file with their members, sizes and offsets in bytes.</summary>
+        private static List<AdsDataTypeInfo> DataTypesOf(TwinCAT twinCAT)
+        {
+            List<AdsDataTypeInfo> dataTypes = new List<AdsDataTypeInfo>();
+            foreach (DataType dataType in twinCAT.DataTypes?.DataType ?? new List<DataType>())
+            {
+                AdsDataTypeInfo info = new AdsDataTypeInfo()
+                {
+                    Name = dataType.Name?.Text,
+                    TypeName = TypeNameOf(dataType.BaseType?.Text, dataType.ArrayInfo),
+                    Size = dataType.BitSize / 8,
+                    Flags = (dataType.BitSize % 8 != 0) ? AdsDataTypeInfo.BitValues : 0
+                };
+
+                foreach (SubItem subItem in dataType.SubItem ?? new List<SubItem>())
+                {
+                    int bitSize = subItem.BitSize?.Text ?? 0;
+                    info.SubItems.Add(new AdsDataTypeInfo()
+                    {
+                        Name = subItem.Name,
+                        TypeName = TypeNameOf(subItem.Type?.Text, subItem.ArrayInfo),
+                        Size = bitSize / 8,
+                        Offset = subItem.BitOffs / 8,
+                        IsPointer = (subItem.Type?.PointerTo ?? 0) > 0,
+                        Flags = ((bitSize % 8 != 0) || (subItem.BitOffs % 8 != 0)) ? AdsDataTypeInfo.BitValues : 0
+                    });
+                }
+
+                dataTypes.Add(info);
+            }
+
+            return dataTypes;
         }
 
         private static void ImportAASAID(string filename)
@@ -813,11 +462,11 @@
         {
             CAEXDocument doc = CAEXDocument.LoadFromString(File.ReadAllText(filename));
 
-            ThingDescription td = new()
+            ThingDescription td = new ThingDescription()
             {
                 Context = new string[1] { "https://www.w3.org/2022/wot/td/v1.1" },
                 Id = "urn:" + Path.GetFileNameWithoutExtension(filename),
-                SecurityDefinitions = new() { NosecSc = new NosecSc() { Scheme = "nosec" } },
+                SecurityDefinitions = new SecurityDefinitions() { NosecSc = new NosecSc() { Scheme = "nosec" } },
                 Security = new string[1] { "nosec_sc" },
                 Type = new string[1] { "tm:ThingModel" },
                 Name = "{{name}}",

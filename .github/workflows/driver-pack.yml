@@ -1,4 +1,4 @@
-name: Build & Push Driver Pack Image
+name: Docker (Driver Pack)
 
 on:
   workflow_dispatch:
@@ -31,6 +31,8 @@ jobs:
             csproj: ProtocolDrivers/Beckhoff/Beckhoff.csproj
           - name: iec61850
             csproj: ProtocolDrivers/IEC61850/IEC61850.csproj
+          - name: knx
+            csproj: ProtocolDrivers/KNX/KNX.csproj
           - name: lorawan
             csproj: ProtocolDrivers/LoRaWAN/LoRaWAN.csproj
           - name: matter
@@ -61,9 +63,9 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Set up .NET
-        uses: actions/setup-dotnet@v5
+        uses: actions/setup-dotnet@v6
         with:
-          dotnet-version: "10.0.x"
+          dotnet-version: "11.0.x"
 
       - name: Publish driver (self-contained folder with deps)
         run: |
@@ -71,8 +73,9 @@ jobs:
           dotnet publish ${{ matrix.driver.csproj }} \
             -c Release \
             -o drivers/_driverpack/${{ matrix.driver.name }} \
-            -f net10.0 \
-            /p:PlatformTarget=AnyCPU
+            -f net11.0 \
+            /p:PlatformTarget=AnyCPU \
+            /p:BuildNumber=${{ github.run_number }}
 
       - name: Upload staged drivers as artifact (debug aid)
         uses: actions/upload-artifact@v7
@@ -89,20 +92,24 @@ jobs:
         driver:
           - name: opcda
             csproj: ProtocolDrivers/OPCDA/OPCDA.csproj
+          - name: opcae
+            csproj: ProtocolDrivers/OPCAE/OPCAE.csproj
+          - name: opchda
+            csproj: ProtocolDrivers/OPCHDA/OPCHDA.csproj
 
     steps:
       - name: Checkout
         uses: actions/checkout@v7
 
       - name: Set up .NET
-        uses: actions/setup-dotnet@v5
+        uses: actions/setup-dotnet@v6
         with:
-          dotnet-version: "10.0.x"
+          dotnet-version: "11.0.x"
 
       - name: Publish driver (self-contained folder with deps)
         run: |
           New-Item -ItemType Directory -Force -Path drivers/_driverpack/${{ matrix.driver.name }}
-          dotnet publish ${{ matrix.driver.csproj }} -c Release -o drivers/_driverpack/${{ matrix.driver.name }} -f net10.0-windows -r win-x86
+          dotnet publish ${{ matrix.driver.csproj }} -c Release -o drivers/_driverpack/${{ matrix.driver.name }} -f net11.0-windows -r win-x86 -p:Platform=x86 -p:BuildNumber=${{ github.run_number }}
 
       - name: Upload staged drivers as artifact (debug aid)
         uses: actions/upload-artifact@v7
@@ -110,9 +117,44 @@ jobs:
           name: driverpack-${{ matrix.driver.name }}
           path: drivers/_driverpack/${{ matrix.driver.name }}
 
+  # Windows builds of drivers that also have a Linux build in the driver pack, for the MSI only.
+  # They are uploaded as msidriver-<name>, so assemble-image hashes them into the signed
+  # allow-list, but Dockerfile.driverpack (which copies driverpack-* only) keeps them out of
+  # the image. build-msi.ps1 prefers msidriver-<name> over driverpack-<name>.
+  build-msi-drivers:
+    runs-on: windows-latest
+
+    strategy:
+      fail-fast: false
+      matrix:
+        driver:
+          - name: matter
+            csproj: ProtocolDrivers/Matter/Matter.csproj
+            framework: net11.0-windows10.0.26100.0
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: "11.0.x"
+
+      - name: Publish driver (AnyCPU, loads into the x64 and the x86 server)
+        run: |
+          New-Item -ItemType Directory -Force -Path drivers/_msidrivers/${{ matrix.driver.name }}
+          dotnet publish ${{ matrix.driver.csproj }} -c Release -o drivers/_msidrivers/${{ matrix.driver.name }} -f ${{ matrix.driver.framework }} -p:PlatformTarget=AnyCPU -p:BuildNumber=${{ github.run_number }}
+
+      - name: Upload staged driver as artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: msidriver-${{ matrix.driver.name }}
+          path: drivers/_msidrivers/${{ matrix.driver.name }}
+
   assemble-image:
     runs-on: ubuntu-latest
-    needs: [build-and-push, build-windows-drivers]
+    needs: [build-and-push, build-windows-drivers, build-msi-drivers]
 
     steps:
       - name: Checkout
@@ -144,11 +186,13 @@ jobs:
             while IFS= read -r -d '' dll; do
               name=$(basename "$dll")
               # driver name is the artifact folder under _driverpack, with the
-              # "driverpack-" prefix stripped — same flattening rule the
+              # "driverpack-" (or, for the Windows builds of the MSI,
+              # "msidriver-") prefix stripped — same flattening rule the
               # Dockerfile applies when staging /drivers/<name>/.
               rel=${dll#drivers/_driverpack/}
               top=${rel%%/*}
               driver=${top#driverpack-}
+              driver=${driver#msidriver-}
               hash=$(sha256sum "$dll" | awk '{print toupper($1)}')
               if [ $first -eq 1 ]; then
                 first=0
@@ -172,7 +216,7 @@ jobs:
       # bundle verifies AND the signing identity matches the GitHub Actions
       # workflow identity for this repository.
       - name: Install cosign
-        uses: sigstore/cosign-installer@v4.1.2
+        uses: sigstore/cosign-installer@v4.1.4
 
       - name: Sign driver allow-list manifest (cosign keyless)
         env:
@@ -188,7 +232,18 @@ jobs:
           #   "Bundle has no verification material."
           # which surfaces as "Protocol driver allow-list … failed signature
           # verification; refusing to load ANY protocol driver."
-          cosign sign-blob \
+          # cosign only retries Rekor / Fulcio twice internally, so transient
+          # Sigstore outages (e.g. HTTP 500 from the transparency log) are
+          # retried here with backoff.
+          retry() {
+            local n=1 max=5 delay=15
+            until "$@"; do
+              if [ "$n" -ge "$max" ]; then echo "::error::$1 failed after $n attempts"; return 1; fi
+              echo "::warning::$1 attempt $n/$max failed (Sigstore unavailable?); retrying in ${delay}s"
+              sleep "$delay"; n=$((n + 1)); delay=$((delay * 2))
+            done
+          }
+          retry cosign sign-blob \
             --new-bundle-format \
             --bundle drivers/drivers.allowlist.sigstore.json \
             drivers/drivers.allowlist.json
@@ -247,3 +302,110 @@ jobs:
           platforms: linux/amd64,linux/arm64
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  # Windows MSI installers (x64 and x86) of the translator with the driver pack built
+  # above. They are built here, not in their own workflow, so they ship exactly the driver
+  # bytes listed in the signed allow-list, whose signing identity the loader pins to this
+  # workflow. The x86 MSI is the one with the 32-bit OPC Classic (DA/AE/HDA) drivers.
+  build-msi:
+    runs-on: windows-latest
+    needs: assemble-image
+
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [ x64, x86 ]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: "11.0.x"
+
+      # One download for both, so the pattern always matches several artifacts: when a pattern
+      # matches a single artifact (e.g. msidriver-* with only Matter), download-artifact
+      # extracts it straight into path instead of path/<artifact name>.
+      - name: Download driver pack and Windows builds of drivers
+        uses: actions/download-artifact@v8
+        with:
+          pattern: "{driverpack,msidriver}-*"
+          path: msi-drivers
+
+      - name: Download signed driver allow-list
+        uses: actions/download-artifact@v8
+        with:
+          name: drivers-allowlist
+          path: msi-drivers/drivers-allowlist
+
+      - name: Build MSI
+        shell: pwsh
+        run: ./Installer/build-msi.ps1 -Platform ${{ matrix.platform }} -DriversDir msi-drivers -BuildNumber ${{ github.run_number }} -OutputDir msi
+
+      - name: Attest MSI build provenance
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: msi/*.msi
+
+      - name: Upload MSI
+        uses: actions/upload-artifact@v7
+        with:
+          name: msi-${{ matrix.platform }}
+          path: msi/*.msi
+          if-no-files-found: error
+
+  # Hosts the MSIs on GitHub: attached to the release of a v* tag (created if needed), and
+  # for main as the rolling pre-release "windows-installer-latest".
+  publish-msi:
+    runs-on: ubuntu-latest
+    needs: build-msi
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+
+    permissions:
+      contents: write
+
+    concurrency:
+      group: publish-msi-${{ github.ref }}
+      cancel-in-progress: false
+
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+
+    steps:
+      - name: Download MSIs
+        uses: actions/download-artifact@v8
+        with:
+          pattern: msi-*
+          path: msi
+          merge-multiple: true
+
+      - name: Attach MSIs to the release
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          set -euo pipefail
+          tag="${{ github.ref_name }}"
+          if ! gh release view "$tag" > /dev/null 2>&1; then
+            gh release create "$tag" --title "$tag" --generate-notes --verify-tag
+          fi
+          gh release upload "$tag" msi/*.msi --clobber
+
+      - name: Update the rolling pre-release
+        if: github.ref == 'refs/heads/main'
+        run: |
+          set -euo pipefail
+          tag=windows-installer-latest
+          gh release delete "$tag" --cleanup-tag --yes || true
+          gh release create "$tag" msi/*.msi \
+            --prerelease \
+            --latest=false \
+            --target "${{ github.sha }}" \
+            --title "Windows installer (latest main build)" \
+            --notes "Windows MSI installers of UA Edge Translator built from ${{ github.sha }} (run ${{ github.run_number }}). Use the x86 MSI for the OPC Classic (DA/AE/HDA) drivers, otherwise the x64 MSI. See https://github.com/${{ github.repository }}#installing-on-windows-msi."

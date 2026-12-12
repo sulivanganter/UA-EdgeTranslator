@@ -69,30 +69,20 @@ a {
 
 .brand {
     display: flex;
-    align-items: center;
-    gap: 12px;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
     padding: 6px 10px 22px;
 }
 
-.brand-mark {
-    width: 40px;
-    height: 40px;
-    border-radius: 11px;
-    background: linear-gradient(135deg, #0a84ff, #0071e3);
-    color: #fff;
-    font-weight: 700;
-    font-size: 15px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    letter-spacing: -0.02em;
-    box-shadow: 0 4px 12px rgba(0, 113, 227, 0.35);
+.brand-logo {
+    display: block;
+    max-width: 180px;
+    max-height: 48px;
+    height: auto;
 }
 
-.brand-text {
-    display: flex;
-    flex-direction: column;
-}
+.brand-logo-dark { display: none; }
 
 .brand-title {
     font-size: 15px;
@@ -100,9 +90,11 @@ a {
     letter-spacing: -0.01em;
 }
 
-.brand-subtitle {
+.brand-version {
+    margin-top: -6px;
     font-size: 12px;
-    color: var(--text-tertiary);
+    color: var(--text-secondary);
+    font-variant-numeric: tabular-nums;
 }
 
 .nav {
@@ -170,9 +162,13 @@ a {
 }
 
 .content-inner {
-    max-width: 1080px;
-    margin: 0 auto;
-    padding: 40px 48px 64px;
+    /* Fill the space next to the sidebar instead of centring a fixed-width
+       column: with `margin: 0 auto` a wide window left a large dead gap
+       between the nav and the page content. A generous max-width still stops
+       text from running to absurd line lengths on ultra-wide displays. */
+    max-width: 1800px;
+    margin: 0;
+    padding: 28px 32px 48px;
 }
 
 /* ---------- Page header ---------- */
@@ -322,6 +318,18 @@ a {
 .detail-unload {
     margin-left: auto;
 }
+
+/* Export and Delete on a WoT file, together at the right of the detail header. */
+.detail-actions {
+    margin-left: auto;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+    .detail-actions a.btn-trust {
+        text-decoration: none;
+    }
 
 .table-action {
     text-align: right;
@@ -1015,6 +1023,10 @@ a {
         padding: 0 12px 0 6px;
     }
 
+    .brand-version {
+        display: none;
+    }
+
     .nav {
         flex-direction: row;
         gap: 4px;
@@ -1043,4 +1055,792 @@ a {
     .list-pane {
         max-height: 260px;
     }
+}
+
+/* ---------------------------------------------------------------------------
+   Address Space Explorer
+   --------------------------------------------------------------------------- */
+
+.ns-filter {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+    .ns-filter label {
+        font-size: 13px;
+        color: var(--text-secondary);
+    }
+
+.ns-select {
+    font-family: var(--font);
+    font-size: 13px;
+    color: var(--text);
+    background: var(--surface);
+    border: 1px solid var(--separator);
+    border-radius: var(--radius-md);
+    padding: 7px 10px;
+    max-width: 420px;
+}
+
+    .ns-select:focus {
+        outline: none;
+        border-color: var(--accent);
+    }
+
+.banner-namespace {
+    background: rgba(0, 113, 227, 0.08);
+    color: var(--text);
+}
+
+/* ---------- Settings ---------- */
+.banner-info {
+    background: rgba(0, 113, 227, 0.08);
+    color: var(--text);
+    border: 1px solid rgba(0, 113, 227, 0.18);
+}
+
+.settings-table td:first-child {
+    width: 45%;
+}
+
+.setting-description {
+    font-family: inherit;
+    font-size: 12.5px;
+    margin-top: 3px;
+}
+
+.setting-value {
+    word-break: break-all;
+}
+
+.copilot-model-in-use {
+    margin-top: 6px;
+}
+
+.copilot-model-error {
+    color: var(--red);
+}
+
+.settings-table .table-action button + button {
+    margin-left: 6px;
+}
+
+.explorer-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 20px;
+    align-items: start;
+}
+
+.explorer-tree-body {
+    max-height: 640px;
+    overflow: auto;
+}
+
+/* Legend explaining the node class badge codes used in the tree. */
+.as-legend {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 14px;
+    padding: 12px 20px;
+    border-bottom: 1px solid var(--separator);
+}
+
+.as-legend-title {
+    font-size: 12px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--text-tertiary);
+    margin-right: 2px;
+}
+
+.as-legend-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+}
+
+.as-legend-label {
+    font-size: 12px;
+    color: var(--text-secondary);
+}
+
+.explorer-detail-card .card-body {
+    max-height: 640px;
+    overflow: auto;
+}
+
+/* Tree ---------------------------------------------------------------------- */
+
+.as-tree {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+}
+
+.as-tree-children {
+    /* Indent one level and draw the guide line between parent and children. */
+    margin-left: 10px;
+    padding-left: 12px;
+    border-left: 1px solid var(--separator);
+}
+
+.as-tree-item {
+    list-style: none;
+}
+
+.as-tree-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 2px 0;
+}
+
+.as-tree-toggle {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
+    flex: 0 0 20px;
+    padding: 0;
+    border: none;
+    background: transparent;
+    color: var(--text-tertiary);
+    cursor: pointer;
+    border-radius: 4px;
+}
+
+    .as-tree-toggle:hover {
+        background: var(--surface-2);
+        color: var(--text);
+    }
+
+    .as-tree-toggle svg {
+        width: 14px;
+        height: 14px;
+        transition: transform 0.15s ease;
+    }
+
+    .as-tree-toggle.is-expanded svg {
+        transform: rotate(90deg);
+    }
+
+.as-tree-toggle-empty {
+    cursor: default;
+}
+
+    .as-tree-toggle-empty:hover {
+        background: transparent;
+    }
+
+.as-tree-spinner {
+    width: 11px;
+    height: 11px;
+    border: 2px solid var(--separator);
+    border-top-color: var(--accent);
+    border-radius: 50%;
+    animation: as-spin 0.6s linear infinite;
+}
+
+@keyframes as-spin {
+    to {
+        transform: rotate(360deg);
+    }
+}
+
+.as-tree-label {
+    font-size: 13px;
+    color: var(--text);
+    padding: 2px 6px;
+    border-radius: 6px;
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+    .as-tree-label:hover {
+        background: var(--surface-2);
+    }
+
+    /* The namespace selected in the dropdown is highlighted in bold. */
+    .as-tree-label.is-in-namespace {
+        font-weight: 700;
+    }
+
+    .as-tree-label.is-selected {
+        background: var(--accent);
+        color: #fff;
+    }
+
+.as-tree-empty {
+    font-size: 13px;
+    color: var(--text-tertiary);
+    padding: 4px 0;
+}
+
+/* Live variable value shown inline next to the node label. */
+.as-tree-value {
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--text-secondary);
+    background: var(--surface-2);
+    border: 1px solid var(--separator);
+    border-radius: 5px;
+    padding: 1px 6px;
+    max-width: 260px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    flex: 0 1 auto;
+}
+
+/* Node class icon (UA-NodeSetEditor glyphs) --------------------------------- */
+
+.as-node-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 22px;
+    height: 18px;
+    padding: 0 5px;
+    font-family: var(--mono);
+    font-size: 10px;
+    font-weight: 600;
+    color: var(--text-secondary);
+    background: var(--surface-2);
+    border: 1px solid var(--separator);
+    border-radius: 5px;
+    flex: 0 0 auto;
+}
+
+.as-node-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 18px;
+    height: 18px;
+    color: var(--text-secondary);
+    flex: 0 0 auto;
+}
+
+    .as-node-icon svg {
+        width: 18px;
+        height: 18px;
+        fill: currentColor;
+    }
+
+/* One colour per icon key, shared by the tree and the legend. */
+.as-node-object {
+    color: #34c759;
+}
+
+.as-node-folder {
+    color: #30b0c7;
+}
+
+.as-node-dataVariable {
+    color: #0071e3;
+}
+
+.as-node-property {
+    color: #5e5ce6;
+}
+
+.as-node-method {
+    color: #ff9f0a;
+}
+
+.as-node-view {
+    color: #a2845e;
+}
+
+.as-node-objectType {
+    color: #248a3d;
+}
+
+.as-node-interfaceType {
+    color: #00a3a3;
+}
+
+.as-node-eventType {
+    color: #ff3b30;
+}
+
+.as-node-condition {
+    color: #c4214a;
+}
+
+.as-node-variableType {
+    color: #0040dd;
+}
+
+.as-node-dataType {
+    color: #af52de;
+}
+
+.as-node-referenceType {
+    color: #d6338a;
+}
+
+.as-node-unknown {
+    color: #8e8e93;
+}
+
+/* Detail panel -------------------------------------------------------------- */
+
+.detail-title {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 4px;
+}
+
+.detail-name {
+    font-size: 17px;
+    font-weight: 600;
+    color: var(--text);
+    word-break: break-word;
+}
+
+.detail-namespace {
+    margin: 0 0 12px;
+    font-size: 12px;
+    color: var(--text-secondary);
+    word-break: break-all;
+}
+
+.detail-section {
+    margin: 20px 0 8px;
+    font-size: 12px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--text-tertiary);
+}
+
+.detail-table th {
+    width: 168px;
+    font-weight: 500;
+    color: var(--text-secondary);
+    text-align: left;
+    vertical-align: top;
+}
+
+.detail-table td {
+    word-break: break-word;
+}
+
+/* ---------------------------------------------------------------------------
+   Projections (WoT property -> OPC UA type mapping)
+   --------------------------------------------------------------------------- */
+
+.projection-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+    .projection-actions a.btn-refresh {
+        text-decoration: none;
+    }
+
+.projection-body {
+    max-height: 700px;
+    overflow: auto;
+    padding-top: 14px;
+}
+
+.projection-file {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 12px;
+    font-size: 13px;
+    color: var(--text-secondary);
+    word-break: break-all;
+}
+
+.projection-companion {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 12px 22px;
+    border-bottom: 1px solid var(--separator);
+}
+
+.projection-companion-uri {
+    flex: 1 1 260px;
+    max-width: none;
+}
+
+.projection-hint {
+    margin: 0;
+    padding: 10px 22px 16px;
+    font-size: 12px;
+    color: var(--text-tertiary);
+    border-top: 1px solid var(--separator);
+}
+
+.as-tree-label.is-draggable {
+    cursor: grab;
+}
+
+.prop-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.prop-card {
+    border: 1px solid var(--separator);
+    border-radius: var(--radius-md);
+    padding: 10px 12px;
+    background: var(--surface-2);
+    transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+    .prop-card.mapped {
+        border-color: rgba(52, 199, 89, 0.55);
+        background: rgba(52, 199, 89, 0.06);
+    }
+
+    .prop-card.drop-hover {
+        border-color: var(--accent);
+        box-shadow: 0 0 0 3px rgba(0, 113, 227, 0.25);
+    }
+
+.prop-name {
+    font-weight: 600;
+}
+
+.prop-type {
+    margin-left: 6px;
+    font-size: 12px;
+    font-weight: 400;
+    color: var(--text-tertiary);
+}
+
+.prop-desc {
+    font-size: 12px;
+    color: var(--text-secondary);
+}
+
+.prop-key {
+    display: inline-block;
+    min-width: 52px;
+    font-size: 12px;
+    color: var(--text-tertiary);
+}
+
+.prop-nodeid {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: 6px;
+    font-size: 12px;
+}
+
+.nodeid-value {
+    cursor: text;
+    border-bottom: 1px dashed var(--text-tertiary);
+    padding: 0 2px;
+    word-break: break-all;
+}
+
+    .nodeid-value:hover {
+        background: rgba(0, 113, 227, 0.08);
+    }
+
+.nodeid-edit {
+    flex: 1 1 auto;
+    min-width: 12rem;
+    font-size: 12px;
+    padding: 3px 6px;
+    border: 1px solid var(--accent);
+    border-radius: 6px;
+    background: var(--surface);
+    color: var(--text);
+}
+
+.prop-map {
+    margin-top: 6px;
+    font-size: 12px;
+    color: #1c7a3a;
+    word-break: break-all;
+}
+
+.prop-drophint {
+    margin-top: 6px;
+    font-size: 12px;
+    font-style: italic;
+    color: var(--text-tertiary);
+}
+
+.prop-actions {
+    display: flex;
+    gap: 6px;
+    margin-top: 8px;
+}
+
+    .prop-actions:empty {
+        display: none;
+    }
+
+.btn-xs {
+    padding: 3px 10px;
+    font-size: 12px;
+}
+
+.field-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    max-height: 45vh;
+    overflow: auto;
+}
+
+.field-option {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 10px;
+    border: 1px solid var(--separator);
+    border-radius: var(--radius-md);
+    cursor: pointer;
+}
+
+    .field-option small {
+        margin-left: auto;
+        color: var(--text-tertiary);
+    }
+
+.td-placeholders {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    max-height: 40vh;
+    overflow: auto;
+}
+
+@media (max-width: 1100px) {
+    .explorer-grid {
+        grid-template-columns: 1fr;
+    }
+}
+
+/* ---------- Dark theme ---------- */
+/* Applied by data-theme="dark" on <html>; set before first paint by the inline script in App.razor. */
+
+html[data-theme="dark"] {
+    color-scheme: dark;
+    --bg: #000000;
+    --surface: #1c1c1e;
+    --surface-2: #2c2c2e;
+    --text: #f5f5f7;
+    --text-secondary: #aeaeb2;
+    --text-tertiary: #8e8e93;
+    --separator: rgba(255, 255, 255, 0.12);
+    --accent: #0a84ff;
+    --accent-hover: #409cff;
+    --green: #30d158;
+    --red: #ff453a;
+    --orange: #ff9f0a;
+    --shadow: 0 1px 3px rgba(0, 0, 0, 0.5), 0 10px 30px rgba(0, 0, 0, 0.35);
+}
+
+html[data-theme="dark"] .sidebar { background: rgba(28, 28, 30, 0.72); }
+html[data-theme="dark"] .brand-logo-light { display: none; }
+html[data-theme="dark"] .brand-logo-dark { display: block; }
+html[data-theme="dark"] .nav-item:hover,
+html[data-theme="dark"] .list-item:hover,
+html[data-theme="dark"] .jtn-row.is-parent:hover { background: rgba(255, 255, 255, 0.06); }
+html[data-theme="dark"] .btn-refresh:hover { background: #3a3a3c; }
+html[data-theme="dark"] .seg { background: rgba(255, 255, 255, 0.08); }
+html[data-theme="dark"] .code-block { background: #0b0b0c; color: #f5f5f7; border: 1px solid var(--separator); }
+html[data-theme="dark"] .banner-warning { background: rgba(255, 159, 10, 0.14); color: #ffd28a; border-color: rgba(255, 159, 10, 0.35); }
+html[data-theme="dark"] .banner-success { background: rgba(48, 209, 88, 0.14); color: #8ce99a; border-color: rgba(48, 209, 88, 0.35); }
+html[data-theme="dark"] .banner-namespace { background: rgba(10, 132, 255, 0.14); }
+html[data-theme="dark"] .banner-info { background: rgba(10, 132, 255, 0.14); border-color: rgba(10, 132, 255, 0.35); }
+html[data-theme="dark"] .pill-green { background: rgba(48, 209, 88, 0.18); color: #6ee08a; }
+html[data-theme="dark"] .pill-red { background: rgba(255, 69, 58, 0.18); color: #ff8a80; }
+html[data-theme="dark"] .pill-orange { background: rgba(255, 159, 10, 0.18); color: #ffc266; }
+html[data-theme="dark"] .pill-blue { background: rgba(10, 132, 255, 0.2); color: #7cb8ff; }
+html[data-theme="dark"] .pill-gray { background: rgba(142, 142, 147, 0.2); color: #c7c7cc; }
+html[data-theme="dark"] .json-tree::-webkit-scrollbar-thumb,
+html[data-theme="dark"] .list-pane::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.2); }
+
+html[data-theme="dark"] input,
+html[data-theme="dark"] select,
+html[data-theme="dark"] textarea,
+html[data-theme="dark"] .ns-select { background: var(--surface-2); color: var(--text); border-color: var(--separator); }
+html[data-theme="dark"] .prop-card.mapped { border-color: rgba(48, 209, 88, 0.5); background: rgba(48, 209, 88, 0.08); }
+html[data-theme="dark"] .prop-map { color: #8ce99a; }
+
+/* Theme toggle, fixed to the top right of the window. */
+.theme-toggle {
+    position: fixed;
+    top: 14px;
+    right: 18px;
+    z-index: 100;
+    width: 36px;
+    height: 36px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 50%;
+    border: 1px solid var(--separator);
+    background: var(--surface);
+    color: var(--text);
+    box-shadow: var(--shadow);
+    cursor: pointer;
+    transition: background 0.15s ease, transform 0.15s ease;
+}
+
+.theme-toggle:hover { transform: scale(1.06); }
+
+.theme-toggle svg { width: 18px; height: 18px; }
+
+.theme-toggle .icon-sun { display: none; }
+html[data-theme="dark"] .theme-toggle .icon-sun { display: inline; }
+html[data-theme="dark"] .theme-toggle .icon-moon { display: none; }
+
+/* Keep page actions clear of the fixed theme toggle. */
+.page-actions { padding-right: 44px; }
+
+/* All action buttons use the accent blue. */
+.btn-refresh,
+html[data-theme="dark"] .btn-refresh {
+    background: var(--accent);
+    color: #fff;
+    border-color: transparent;
+}
+
+.btn-refresh:hover,
+html[data-theme="dark"] .btn-refresh:hover {
+    background: var(--accent-hover);
+}
+
+.btn-refresh:disabled {
+    opacity: 0.5;
+    cursor: default;
+}
+
+/* Add-asset dialog (Connected Assets page) */
+.dialog-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.35);
+    z-index: 100;
+}
+
+.dialog {
+    position: fixed;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    z-index: 101;
+    width: min(480px, calc(100vw - 32px));
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    padding: 24px;
+    background: var(--surface);
+    color: var(--text);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow), 0 20px 60px rgba(0, 0, 0, 0.25);
+}
+
+    .dialog .banner {
+        margin: 0;
+    }
+
+.dialog-title {
+    margin: 0;
+    font-size: 20px;
+    font-weight: 600;
+}
+
+.dialog-hint {
+    margin: 0;
+    color: var(--text-secondary);
+    font-size: 13px;
+}
+
+.dialog-field {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    color: var(--text-secondary);
+    font-size: 13px;
+    font-weight: 500;
+}
+
+    .dialog-field input {
+        padding: 9px 12px;
+        border: 1px solid var(--separator);
+        border-radius: var(--radius-md);
+        background: var(--bg);
+        color: var(--text);
+        font-size: 14px;
+    }
+
+    .dialog-field input:focus {
+        outline: 2px solid var(--accent);
+        outline-offset: 1px;
+    }
+
+.dialog-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 10px;
+    margin-top: 4px;
+}
+
+/* Review step of a Thing Description generated by GitHub Copilot */
+.dialog-wide {
+    width: min(820px, calc(100vw - 32px));
+    max-height: calc(100vh - 32px);
+    overflow: auto;
+}
+
+.dialog-json {
+    min-height: 320px;
+    resize: vertical;
+    padding: 10px 12px;
+    border: 1px solid var(--separator);
+    border-radius: var(--radius-md);
+    background: var(--bg);
+    color: var(--text);
+    font-size: 12px;
+    line-height: 1.45;
+    white-space: pre;
+}
+
+    .dialog-json:focus {
+        outline: 2px solid var(--accent);
+        outline-offset: 1px;
+    }
+
+.dialog-progress {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    color: var(--text-secondary);
+    font-size: 13px;
+}
+
+.dialog-spinner {
+    flex: none;
+    width: 14px;
+    height: 14px;
+    border: 2px solid var(--separator);
+    border-top-color: var(--accent);
+    border-radius: 50%;
+    animation: as-spin 0.6s linear infinite;
 }

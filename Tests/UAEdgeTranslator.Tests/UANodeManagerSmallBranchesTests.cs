@@ -16,7 +16,7 @@ namespace Opc.Ua.Edge.Translator.Tests
     /// Targeted reflection-driven coverage for cheap remaining branches in
     /// <see cref="UANodeManager"/> that the existing reflection suites stop
     /// short of: bad-input early returns of <c>OnDeleteAsset</c> /
-    /// <c>OnCreateAssetForEndpoint</c>, the <c>OnDiscoverAssets</c> catch
+    /// <c>OnCreateAssetForEndpoint</c>, the <c>OnDiscoverAssetsAsync</c> catch
     /// branch, the <c>AddTag</c> missing-driver throw, the
     /// <c>AddNamespace</c> input-validation throw, the <c>Dispose</c>
     /// already-disposed CTS catch, and the <c>ParseExpandedNodeId</c>
@@ -37,18 +37,17 @@ namespace Opc.Ua.Edge.Translator.Tests
             EnsureField(nm, "_tags");
             EnsureField(nm, "_tagIndex");
             EnsureField(nm, "_fileManagers");
+            EnsureField(nm, "_importedModels");
 
             // _shutdownCts is read by Dispose / OnConnectionTest.
             FieldInfo cts = _sut.GetField("_shutdownCts", BindingFlags.NonPublic | BindingFlags.Instance);
             cts?.SetValue(nm, new CancellationTokenSource());
 
-            // CustomNodeManager2.Lock has no setter; write the backing field so
-            // the lock(Lock) statements in Dispose() / lookup paths don't NRE.
-            FieldInfo lockField = typeof(Opc.Ua.Server.CustomNodeManager2).GetField("<Lock>k__BackingField", BindingFlags.NonPublic | BindingFlags.Instance);
-            if (lockField != null && lockField.GetValue(nm) == null)
-            {
-                lockField.SetValue(nm, new object());
-            }
+            // The private locks UANodeManager uses instead of the SDK's node manager lock.
+            EnsureField(nm, "_namespaceLock");
+            EnsureField(nm, "_alarmLock");
+            FieldInfo assetGate = _sut.GetField("_assetGate", BindingFlags.NonPublic | BindingFlags.Instance);
+            assetGate?.SetValue(nm, new SemaphoreSlim(1, 1));
 
             EnsureProgramTelemetry();
             return nm;
@@ -78,11 +77,8 @@ namespace Opc.Ua.Edge.Translator.Tests
         public void OnDeleteAsset_returns_BadInvalidArgument_for_null_input()
         {
             UANodeManager nm = NewBareInstance();
-            MethodInfo m = _sut.GetMethod("OnDeleteAsset", BindingFlags.Public | BindingFlags.Instance);
-
-            ServiceResult sr = (ServiceResult)m.Invoke(
-                nm,
-                new object[] { null, null, new List<object> { null }, new List<object>() });
+            ServiceResult sr = AsyncHandlerInvoker.CallMethod(
+                nm, "OnDeleteAssetAsync", null, ArrayOfTestExtensions.ToVariantArray(new object[] { null }), new List<Variant>());
 
             Assert.Equal((StatusCode)StatusCodes.BadInvalidArgument, sr.StatusCode);
         }
@@ -93,16 +89,13 @@ namespace Opc.Ua.Edge.Translator.Tests
         public void OnCreateAssetForEndpoint_returns_BadInvalidArgument_when_inputs_are_null()
         {
             UANodeManager nm = NewBareInstance();
-            MethodInfo m = _sut.GetMethod("OnCreateAssetForEndpoint", BindingFlags.NonPublic | BindingFlags.Instance);
-
-            ServiceResult sr = (ServiceResult)m.Invoke(
-                nm,
-                new object[] { null, null, new List<object> { null, null }, new List<object>() });
+            ServiceResult sr = AsyncHandlerInvoker.CallMethod(
+                nm, "OnCreateAssetForEndpointAsync", null, ArrayOfTestExtensions.ToVariantArray(new object[] { null, null }), new List<Variant>());
 
             Assert.Equal((StatusCode)StatusCodes.BadInvalidArgument, sr.StatusCode);
         }
 
-        // ---------------- OnDiscoverAssets ----------------
+        // ---------------- OnDiscoverAssetsAsync ----------------
 
         [Fact]
         public void OnDiscoverAssets_returns_BadTimeout_when_a_driver_throws_during_discovery()
@@ -118,16 +111,48 @@ namespace Opc.Ua.Edge.Translator.Tests
             map[throwing.Scheme] = throwing;
             try
             {
-                MethodInfo m = _sut.GetMethod("OnDiscoverAssets", BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Instance);
-                ServiceResult sr = (ServiceResult)m.Invoke(
-                    nm,
-                    new object[] { null, null, new List<object>(), new List<object> { null } });
+                ServiceResult sr = AsyncHandlerInvoker.CallMethod(
+                    nm, "OnDiscoverAssetsAsync", null, ArrayOfTestExtensions.ToVariantArray(new object[0]), new List<Variant> { default });
 
                 Assert.Equal((StatusCode)StatusCodes.BadTimeout, sr.StatusCode);
             }
             finally
             {
                 map.Remove(throwing.Scheme);
+            }
+        }
+
+        [Fact]
+        public void OnDiscoverAssets_drops_endpoints_rejected_by_the_endpoint_policy()
+        {
+            UANodeManager nm = NewBareInstance();
+
+            ProtocolDriverRegistry registry = Program.Drivers;
+            FieldInfo driversField = typeof(ProtocolDriverRegistry).GetField("_drivers", BindingFlags.NonPublic | BindingFlags.Instance);
+            System.Collections.IDictionary map = (System.Collections.IDictionary)driversField.GetValue(registry);
+
+            ListingDriver listing = new();
+            map[listing.Scheme] = listing;
+            try
+            {
+                List<Variant> outputs = new() { default };
+                ServiceResult sr = AsyncHandlerInvoker.CallMethod(
+                    nm, "OnDiscoverAssetsAsync", null, ArrayOfTestExtensions.ToVariantArray(new object[0]), outputs);
+
+                Assert.True(ServiceResult.IsGood(sr));
+                string[] endpoints = outputs[0].AsBoxedObject() switch
+                {
+                    string[] array => array,
+                    IConvertableToArray arrayOf => (string[])arrayOf.ToArray(),
+                    _ => Array.Empty<string>()
+                };
+
+                Assert.Contains("discovery-lists://192.168.1.20:502/1", endpoints);
+                Assert.DoesNotContain("discovery-lists://169.254.169.254:80/1", endpoints);
+            }
+            finally
+            {
+                map.Remove(listing.Scheme);
             }
         }
 
@@ -171,14 +196,14 @@ namespace Opc.Ua.Edge.Translator.Tests
             UANodeManager nm = NewBareInstance();
             // Write the backing field directly: the public NamespaceUris setter
             // calls SetNamespaces() which needs more infrastructure than a bare
-            // reflection instance has.
-            FieldInfo nsField = typeof(Opc.Ua.Server.CustomNodeManager2).GetField("m_namespaceUris", BindingFlags.NonPublic | BindingFlags.Instance);
+            // reflection instance has. The field lives on AsyncCustomNodeManager, UANodeManager's base type.
+            FieldInfo nsField = typeof(UANodeManager).BaseType.GetField("m_namespaceUris", BindingFlags.NonPublic | BindingFlags.Instance);
             nsField.SetValue(nm, (System.Collections.Generic.IReadOnlyList<string>)new[] { "http://opcfoundation.org/UA/EdgeTranslator/" });
 
             MethodInfo parse = _sut.GetMethod("ParseExpandedNodeId", BindingFlags.NonPublic | BindingFlags.Instance);
             object result = parse.Invoke(nm, new object[] { "nsu=http://not-registered/;i=42" });
 
-            Assert.Null(result);
+            NodeIdAssert.IsNullId(result);
         }
 
         // ---------------- Dispose double-cancel safety ----------------
@@ -194,6 +219,14 @@ namespace Opc.Ua.Edge.Translator.Tests
             CancellationTokenSource cts = (CancellationTokenSource)ctsField.GetValue(nm);
             cts.Dispose();
 
+            // The SDK base Dispose needs the state its constructor sets up, which a bare
+            // reflection instance lacks: give it its lock and mark it already disposed so
+            // it returns early and only UANodeManager's own cleanup is exercised.
+            Type baseType = typeof(UANodeManager).BaseType;
+            FieldInfo lifetimeLock = baseType.GetField("m_operationLifetimeLock", BindingFlags.NonPublic | BindingFlags.Instance);
+            lifetimeLock.SetValue(nm, Activator.CreateInstance(lifetimeLock.FieldType));
+            baseType.GetField("m_disposed", BindingFlags.NonPublic | BindingFlags.Instance).SetValue(nm, true);
+
             MethodInfo dispose = _sut.GetMethod("Dispose", BindingFlags.NonPublic | BindingFlags.Instance, binder: null,
                 types: new[] { typeof(bool) }, modifiers: null);
             // Must not throw.
@@ -206,13 +239,43 @@ namespace Opc.Ua.Edge.Translator.Tests
 
             public string WoTBindingUri => "https://example/discovery-throws";
 
-            public IEnumerable<string> Discover()
+            public System.Threading.Tasks.Task<IReadOnlyList<string>> DiscoverAsync(CancellationToken cancellationToken = default)
                 => throw new InvalidOperationException("simulated discovery failure");
 
-            public ThingDescription BrowseAndGenerateTD(string assetName, string assetEndpoint)
+            public System.Threading.Tasks.Task<ThingDescription> BrowseAndGenerateTDAsync(string assetName, string assetEndpoint, CancellationToken cancellationToken = default)
                 => throw new NotSupportedException();
 
-            public IAsset CreateAndConnectAsset(ThingDescription td, out byte unitId)
+            public System.Threading.Tasks.Task<AssetConnection> CreateAndConnectAssetAsync(ThingDescription td, System.Threading.CancellationToken cancellationToken = default)
+                => throw new NotSupportedException();
+
+            public AssetTag CreateTag(
+                ThingDescription td,
+                object form,
+                string assetId,
+                byte unitId,
+                string variableId,
+                string mappedUAExpandedNodeId,
+                string mappedUAFieldPath)
+                => throw new NotSupportedException();
+        }
+
+        private sealed class ListingDriver : IProtocolDriver
+        {
+            public string Scheme => "discovery-lists";
+
+            public string WoTBindingUri => "https://example/discovery-lists";
+
+            public System.Threading.Tasks.Task<IReadOnlyList<string>> DiscoverAsync(CancellationToken cancellationToken = default) =>
+                System.Threading.Tasks.Task.FromResult<IReadOnlyList<string>>(
+                [
+                    "discovery-lists://192.168.1.20:502/1",
+                    "discovery-lists://169.254.169.254:80/1"
+                ]);
+
+            public System.Threading.Tasks.Task<ThingDescription> BrowseAndGenerateTDAsync(string assetName, string assetEndpoint, CancellationToken cancellationToken = default)
+                => throw new NotSupportedException();
+
+            public System.Threading.Tasks.Task<AssetConnection> CreateAndConnectAssetAsync(ThingDescription td, System.Threading.CancellationToken cancellationToken = default)
                 => throw new NotSupportedException();
 
             public AssetTag CreateTag(

@@ -1,4 +1,4 @@
-﻿namespace Opc.Ua.Edge.Translator.ProtocolDrivers
+namespace Opc.Ua.Edge.Translator.ProtocolDrivers
 {
     using Newtonsoft.Json;
     using Opc.Ua;
@@ -8,6 +8,8 @@
     using Serilog;
     using System;
     using System.Collections.Generic;
+    using System.Threading;
+    using System.Threading.Tasks;
 
     public class OPCUAProtocolDriver: IProtocolDriver
     {
@@ -15,20 +17,17 @@
 
         public string WoTBindingUri => "https://www.w3.org/2019/wot/opcua";
 
-        public IEnumerable<string> Discover()
+        public async Task<IReadOnlyList<string>> DiscoverAsync(CancellationToken cancellationToken = default)
         {
             List<string> discoveredServers = new();
 
             // connect to an OPC UA Global Discovery Server
             if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("OPC_UA_GDS_ENDPOINT_URL")))
             {
-                // IProtocolDriver.Discover is synchronous by contract, but DiscoveryClient is async-only.
-                // Bridge through AsyncBridge so any captured SynchronizationContext on the calling thread
-                // can never deadlock the discovery sequence.
-                var client = AsyncBridge.RunSync(() =>
-                    DiscoveryClient.CreateAsync(new Uri(Environment.GetEnvironmentVariable("OPC_UA_GDS_ENDPOINT_URL")), Program.Telemetry));
+                var client = await DiscoveryClient.CreateAsync(
+                    new Uri(Environment.GetEnvironmentVariable("OPC_UA_GDS_ENDPOINT_URL")), Program.Telemetry, ct: cancellationToken).ConfigureAwait(false);
 
-                var servers = AsyncBridge.RunSync(() => client.FindServersAsync(null));
+                var servers = await client.FindServersAsync(default, cancellationToken).ConfigureAwait(false);
                 foreach (var server in servers)
                 {
                     Log.Logger.Information($"Server: {server.ApplicationName}");
@@ -42,12 +41,12 @@
             return discoveredServers;
         }
 
-        public ThingDescription BrowseAndGenerateTD(string assetName, string assetEndpoint)
+        public async Task<ThingDescription> BrowseAndGenerateTDAsync(string assetName, string assetEndpoint, CancellationToken cancellationToken = default)
         {
             ThingDescription td = new()
             {
                 Context = ["https://www.w3.org/2022/wot/td/v1.1"],
-                Id = "urn:" + assetName,
+                Id = ThingDescriptionId.FromAssetName(assetName),
                 SecurityDefinitions = new() { NosecSc = new NosecSc() { Scheme = "nosec" } },
                 Security = ["nosec_sc"],
                 Type = ["Thing"],
@@ -67,17 +66,42 @@
             OPCUAAsset asset = new();
             try
             {
-                asset.Connect(address[3], int.Parse(address[4]));
+                await asset.ConnectAsync(address[3], int.Parse(address[4])).ConfigureAwait(false);
 
-                List<BrowsedNode> nodes = asset.BrowseObjectsFolder();
+                List<BrowsedNode> nodes = await asset.BrowseObjectsFolderAsync(cancellationToken).ConfigureAwait(false);
                 foreach (BrowsedNode node in nodes)
                 {
+                    if (node.IsMethod)
+                    {
+                        if (string.IsNullOrEmpty(node.BrowsePath) || td.Actions.ContainsKey(node.BrowsePath))
+                        {
+                            continue;
+                        }
+
+                        // An action names both its method and the object it is called on, so
+                        // it can be invoked without browsing the server again.
+                        UAForm actionForm = new()
+                        {
+                            Href = node.ExpandedNodeId,
+                            ObjectId = node.ObjectExpandedNodeId,
+                            Op = [Op.Invokeaction]
+                        };
+
+                        td.Actions.Add(node.BrowsePath, new TDAction()
+                        {
+                            Input = node.InputArguments == null ? null : new TDArguments() { Type = TypeEnum.Object, Properties = node.InputArguments },
+                            Output = node.OutputArguments == null ? null : new TDArguments() { Type = TypeEnum.Object, Properties = node.OutputArguments },
+                            Forms = [actionForm]
+                        });
+                        continue;
+                    }
+
                     if (string.IsNullOrEmpty(node.BrowsePath) || td.Properties.ContainsKey(node.BrowsePath))
                     {
                         continue;
                     }
 
-                    GenericForm form = new()
+                    UAForm form = new()
                     {
                         Href = node.ExpandedNodeId,
                         Op = node.ReadOnly
@@ -104,15 +128,15 @@
             }
             finally
             {
-                asset.Disconnect();
+                await asset.DisconnectAsync().ConfigureAwait(false);
             }
 
             return td;
         }
 
-        public IAsset CreateAndConnectAsset(ThingDescription td, out byte unitId)
+        public async Task<AssetConnection> CreateAndConnectAssetAsync(ThingDescription td, CancellationToken cancellationToken = default)
         {
-            unitId = 1; // not used for OPC UA
+            byte unitId = 1; // not used for OPC UA
 
             string[] address = td.Base.Split([':', '/']);
             if ((address.Length != 5) || (address[0] != "opc.tcp"))
@@ -121,10 +145,10 @@
             }
 
             // check if we can reach the OPC UA asset
-            OPCUAAsset asset = new();
-            asset.Connect(address[3], int.Parse(address[4]));
+            OPCUAAsset asset = new() { ThingDescription = td };
+            await asset.ConnectAsync(address[3], int.Parse(address[4]), cancellationToken).ConfigureAwait(false);
 
-            return asset;
+            return new AssetConnection(asset, unitId);
         }
 
         public AssetTag CreateTag(

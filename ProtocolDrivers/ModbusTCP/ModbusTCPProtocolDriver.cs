@@ -1,10 +1,12 @@
-﻿namespace Opc.Ua.Edge.Translator.ProtocolDrivers
+namespace Opc.Ua.Edge.Translator.ProtocolDrivers
 {
     using Newtonsoft.Json;
     using Opc.Ua.Edge.Translator.Interfaces;
     using Opc.Ua.Edge.Translator.Models;
     using System;
     using System.Collections.Generic;
+    using System.Threading;
+    using System.Threading.Tasks;
 
     public class ModbusTCPProtocolDriver : IProtocolDriver
     {
@@ -12,30 +14,19 @@
 
         public string WoTBindingUri => "https://www.w3.org/2019/wot/modbus";
 
-        public IEnumerable<string> Discover()
+        public Task<IReadOnlyList<string>> DiscoverAsync(CancellationToken cancellationToken = default)
         {
             // ModbusTCP does not support discovery
-            return new List<string>();
+            return Task.FromResult<IReadOnlyList<string>>(Array.Empty<string>());
         }
 
-        public ThingDescription BrowseAndGenerateTD(string assetName, string assetEndpoint)
+        /// <summary>Modbus has no way to list the registers of a device, so its Thing Description must be provided.</summary>
+        public Task<ThingDescription> BrowseAndGenerateTDAsync(string assetName, string assetEndpoint, CancellationToken cancellationToken = default)
         {
-            return new ThingDescription()
-            {
-                Context = ["https://www.w3.org/2022/wot/td/v1.1"],
-                Id = "urn:" + assetName,
-                SecurityDefinitions = new() { NosecSc = new NosecSc() { Scheme = "nosec" } },
-                Security = ["nosec_sc"],
-                Type = ["Thing"],
-                Name = assetName,
-                Base = assetEndpoint,
-                Title = assetName,
-                Properties = new Dictionary<string, Property>(),
-                Actions = new Dictionary<string, TDAction>()
-            };
+            return Task.FromException<ThingDescription>(new NotImplementedException("Modbus TCP devices cannot be browsed for their registers, so a WoT Thing Description must be provided for them."));
         }
 
-        public IAsset CreateAndConnectAsset(ThingDescription td, out byte unitId)
+        public async Task<AssetConnection> CreateAndConnectAssetAsync(ThingDescription td, CancellationToken cancellationToken = default)
         {
             string[] address = td.Base.Split([':', '/']);
             if ((address.Length != 6) || (address[0] != "modbus+tcp"))
@@ -43,17 +34,17 @@
                 throw new Exception("Expected Modbus server address in the format modbus+tcp://ipaddress:port/unitID!");
             }
 
-            unitId = byte.Parse(address[5]);
+            byte unitId = byte.Parse(address[5]);
 
             ModbusTCPAsset asset = new();
 
             // check if we can reach the Modbus asset
-            asset.Connect(address[3], int.Parse(address[4]));
+            await asset.ConnectAsync(address[3], int.Parse(address[4]), cancellationToken).ConfigureAwait(false);
 
             // Register any WoT actions so that invoking them issues a Modbus write.
             asset.SetActionTags(BuildActionTags(td, unitId));
 
-            return asset;
+            return new AssetConnection(asset, unitId);
         }
 
         private Dictionary<string, AssetTag> BuildActionTags(ThingDescription td, byte unitId)
@@ -93,8 +84,8 @@
                 Type = modbusForm.ModbusType.ToString(),
                 PollingInterval = (int)modbusForm.PollingTime,
                 Entity = modbusForm.ModbusEntity.ToString(),
-                IsBigEndian = modbusForm.MostSignificantByte || modbusForm.MostSignificantWord,
-                SwapPerWord = modbusForm.MostSignificantWord,
+                IsBigEndian = modbusForm.MostSignificantByte,
+                SwapPerWord = ModbusValueCodec.SwapsWords(modbusForm.MostSignificantByte, modbusForm.MostSignificantWord),
                 Multiplier = modbusForm.Multiplier == null ? 1.0f : (float)modbusForm.Multiplier,
                 MappedUAExpandedNodeID = mappedUAExpandedNodeId,
                 MappedUAFieldPath = mappedUAFieldPath

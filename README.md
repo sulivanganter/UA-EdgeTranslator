@@ -3,9 +3,14 @@
 ## CI, Code Quality and Build Status
 
 [![CI](https://github.com/OPCFoundation/UA-EdgeTranslator/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/OPCFoundation/UA-EdgeTranslator/actions/workflows/ci.yml)
+[![Coverage (UA Edge Translator)](https://raw.githubusercontent.com/OPCFoundation/UA-EdgeTranslator/badges/coverage.svg)](https://github.com/OPCFoundation/UA-EdgeTranslator/actions/workflows/ci.yml)
 [![CodeQL](https://github.com/OPCFoundation/UA-EdgeTranslator/actions/workflows/codeql.yml/badge.svg?branch=main)](https://github.com/OPCFoundation/UA-EdgeTranslator/actions/workflows/codeql.yml)
-[![Docker](https://github.com/OPCFoundation/UA-EdgeTranslator/actions/workflows/docker-publish.yml/badge.svg?branch=main)](https://github.com/OPCFoundation/UA-EdgeTranslator/actions/workflows/docker-publish.yml)
-[![Build & Push Driver Pack Image](https://github.com/OPCFoundation/UA-EdgeTranslator/actions/workflows/driver-pack.yml/badge.svg?branch=main)](https://github.com/OPCFoundation/UA-EdgeTranslator/actions/workflows/driver-pack.yml)
+[![Docker (UA Edge Translator)](https://github.com/OPCFoundation/UA-EdgeTranslator/actions/workflows/docker-publish.yml/badge.svg?branch=main)](https://github.com/OPCFoundation/UA-EdgeTranslator/actions/workflows/docker-publish.yml)
+[![Docker (WoT Mapper)](https://github.com/OPCFoundation/UA-EdgeTranslator/actions/workflows/docker-publish-wotmapper.yml/badge.svg)](https://github.com/OPCFoundation/UA-EdgeTranslator/actions/workflows/docker-publish-wotmapper.yml)
+[![Docker (Driver Pack)](https://github.com/OPCFoundation/UA-EdgeTranslator/actions/workflows/driver-pack.yml/badge.svg?branch=main)](https://github.com/OPCFoundation/UA-EdgeTranslator/actions/workflows/driver-pack.yml)
+[![Helm Chart](https://github.com/OPCFoundation/UA-EdgeTranslator/actions/workflows/helm-publish.yml/badge.svg)](https://github.com/OPCFoundation/UA-EdgeTranslator/actions/workflows/helm-publish.yml)
+
+> **What the coverage badge measures:** the UA Edge Translator **server** assembly. The protocol drivers are built and their `IProtocolDriver` implementations are contract-tested (scheme, WoT binding URI, registry resolution and structure-type registration for every driver), but they are excluded from the coverage *percentage*. See [coverage.runsettings](coverage.runsettings).
 
 ## Table of Contents
 
@@ -14,6 +19,7 @@
 - [Star History](#star-history)
 - [Supported Southbound Asset Interfaces (Protocol Drivers)](#supported-southbound-asset-interfaces-protocol-drivers)
 - [Installation](#installation)
+- [Installing on Windows (MSI)](#installing-on-windows-msi)
 - [Running UA Edge Translator from a Docker environment](#running-ua-edge-translator-from-a-docker-environment)
 - [Running UA Edge Translator from a Kubernetes environment](#running-ua-edge-translator-from-a-kubernetes-environment)
 - [Running UA Edge Translator from Azure IoT Edge/Hub](#running-ua-edge-translator-from-azure-iot-edgehub)
@@ -22,15 +28,18 @@
 - [Provisioning](#provisioning)
 - [Operation](#operation)
 - [Diagnostics Dashboard (Web UI)](#diagnostics-dashboard-web-ui)
+  - [Configuring GitHub Copilot for Suggest projection](#configuring-github-copilot-for-suggest-projection)
 - [How to build your own Protocol Driver](#how-to-build-your-own-protocol-driver)
+  - [Publishing the protocol drivers locally](#publishing-the-protocol-drivers-locally)
 - [Protocol driver allow-list (trust manifest)](#protocol-driver-allow-list-trust-manifest)
 - [Generating WoT Thing Descriptions from PLC Engineering Tools](#generating-wot-thing-descriptions-from-plc-engineering-tools)
 - [Generating a Thing Description for a Fixed-Function Asset](#generating-a-thing-description-for-a-fixed-function-asset)
+- [UA WoT Mapper](#ua-wot-mapper)
 - [Threat Model and Security Considerations](#threat-model-and-security-considerations)
 
 ## Introduction
 
-An standards-based and containerized industrial connectivity edge application translating from many proprietary protocols to [OPC UA](https://opcfoundation.org/) leveraging the [W3C Web of Things (WoT)](https://www.w3.org/WoT/) thing descriptions via the [WoT-Connectivity specification](https://reference.opcfoundation.org/WoT/v100/docs/), version 1.02. Data transformation into OPC UA [Companion Specs](https://opcfoundation.org/about/opc-technologies/opc-ua/ua-companion-specifications/) is also supported. Thing Descriptions can be easily edited using the [Eclipse Foundation's edi{TD}or](https://eclipse-editdor.github.io/editdor/), or automatically generated using AI. UA Edge Translator runs on both ARM and X64 architectures, it runs on both Windows and Linux and it runs in both Docker and Kubernetes environments.
+Onboard and project any industrial asset to OPC UA in seconds! UA Edge Translator is a standards-based and containerized industrial connectivity edge application translating from many proprietary protocols to [OPC UA](https://opcfoundation.org/) leveraging the [W3C Web of Things (WoT)](https://www.w3.org/WoT/) thing descriptions via the [WoT-Connectivity specification](https://reference.opcfoundation.org/WoT/v100/docs/), version 1.02. Data transformation into OPC UA [Companion Specs](https://opcfoundation.org/about/opc-technologies/opc-ua/ua-companion-specifications/) is also supported. Thing Descriptions and their mappings into OPC UA Companion Specs can be generated fully automatically using GitHub Copilot directly within the UI. UA Edge Translator runs on both ARM and X64 architectures, it runs on both Windows and Linux and it runs in both Docker and Kubernetes environments.
 
 ## How It Works
 
@@ -50,49 +59,142 @@ UA Edge Translator solves the common "brownfield" use case of connecting dispara
 
 The following southbound asset interfaces (a.k.a. protocol drivers) are supported:
 
-* Modbus TCP
-* Modbus RTU
-* OPC UA
-* OPC DA (a.k.a. OPC Classic)
-* HTTP
-* Siemens S7 Comm
-* Rockwell CIP (Ethernet/IP)
-* Beckhoff ADS (TwinCAT)
-* LoRaWAN
-* Matter
-* OCPP (Open Charge Point Protocol) V1.6J
-* OCPP (Open Charge Point Protocol) V2.1 (experimental)
-* Mitsubishi MC Protocol (experimental)
-* Aveva PI (experimental)
-* BACNet (experimental)
-* IEC61850 (experimental)
-* DMTF Redfish (experimental)
+1. Modbus TCP
+1. Modbus RTU
+1. OPC UA
+1. OPC DA (a.k.a. OPC Classic Data Access)
+1. OPC A&E (a.k.a. OPC Classic Alarms & Events)
+1. OPC HDA (a.k.a. OPC Classic Historical Data Access)
+1. HTTP
+1. Siemens S7 Comm
+1. Rockwell CIP (Ethernet/IP)
+1. Beckhoff ADS (TwinCAT)
+1. LoRaWAN
+1. Matter
+1. OCPP (Open Charge Point Protocol) V1.6J
+1. OCPP (Open Charge Point Protocol) V2.1 (experimental)
+1. Mitsubishi MC Protocol
+1. KNX
+1. Aveva PI (experimental)
+1. BACNet
+1. IEC61850 (experimental)
+1. DMTF Redfish (experimental)
+
+> **Note**: Modbus TCP and Modbus RTU forms follow the [W3C WoT Modbus binding](https://w3c.github.io/wot-binding-templates/bindings/protocols/modbus/index.html) for the byte and word order of multi-register values: `modv:mostSignificantByte: true` puts the most significant byte of each register first, and `modv:mostSignificantWord: true` puts the most significant register first (`false` means the registers are word-swapped). Without `modv:mostSignificantWord`, the word order follows the byte order, so `modv:mostSignificantByte: true` alone reads big-endian (ABCD) values. Earlier builds word-swapped the registers when `modv:mostSignificantWord` was `true`; Thing Descriptions written for that behavior need `modv:mostSignificantWord: false` instead.
 
 Other southbound asset interfaces can easily be added by implementing the IAsset interface (for runtime interaction with the asset) as well as the IProtocolDriver interface (for asset onboarding). 
 
-There is also a tool provided (UA-WoTGenerator) that can convert from an OPC UA nodeset file (with instance variable nodes defined in it), an AutomationML file, a Beckhoff TwinCAT module class file, a Rockwell Studio 5000 tag CSV export, an Asset Admin Shell file, or a Siemens TIA Portal project file (via TIA Openness) to a WoT Thing Model file. See [Generating WoT Thing Descriptions from PLC Engineering Tools](#generating-wot-thing-descriptions-from-plc-engineering-tools) below for details.
+There is also a tool provided (UA-WoTGenerator) that can convert from an OPC UA nodeset file (with instance variable nodes defined in it), an AutomationML file, a Beckhoff TwinCAT module class file, a Rockwell Studio 5000 tag CSV export, a Mitsubishi GX Works3 global label export, an Asset Admin Shell file, or a Siemens TIA Portal project file (via TIA Openness) to a WoT Thing Model file. See [Generating WoT Thing Descriptions from PLC Engineering Tools](#generating-wot-thing-descriptions-from-plc-engineering-tools) below for details.
+
+Additionally, a browser-based tool (UA-WoTMapper) is provided that lets you interactively map the properties of a WoT Thing Model onto the types of an OPC UA information models via drag & drop. See [UA WoT Mapper](#ua-wot-mapper) below for details. The same mapping is built into the translator's dashboard as the [Projections](#projections-projections) page, which maps onto the running server's types and applies the result directly.
 
 ## Installation
 
-UA Edge Translator is available as a pre-built Docker container (supporting both AMD64 and ARM64 CPUs) directly from GitHub and will run on any Docker- or Kubernetes-enabled edge device. See "Packages" in this repo for details.
+UA Edge Translator is available as a pre-built Docker container (supporting both AMD64 and ARM64 CPUs) directly from GitHub and will run on any Docker - or Kubernetes-enabled edge device. See "Packages" in this repo for details. To run it natively on Windows instead, install it as a Windows service with the Windows MSI installer, which includes all protocol drivers; see [Installing on Windows (MSI)](#installing-on-windows-msi).
 
-> **Note**: Since BACNet uses UDP messages, BACNet support is limited to running UA Edge Translator natively or with the --net=host argument within a Docker container!
+> **Note**: Since BACNet uses UDP messages, BACNet support is limited to running UA Edge Translator natively or with the --net=host argument within a Docker container! The driver implements the [W3C WoT BACnet binding](https://w3c.github.io/wot-binding-templates/bindings/protocols/bacnet/index.html) (`bacnet://{host}[:{port}]/{device-instance}`), including COV subscriptions, command priorities and alarms through Notification Class recipient lists. See [BACnet deployment](ProtocolDrivers/BACNet/README.md).
 
 > **Note**: Network discovery for Rockwell PLCs only works when running UA Edge Translator natively or with the --net=host argument within a Docker container!
 
-> **Note**: The LoRaWAN Network Server is available on port 5000 (not secure) and port 5001 (secure), which needs to be mapped to the Docker host for access. If you need a LoRaWAN Gateway, you can use the open-source [Basic Station](https://github.com/lorabasics/basicstation) together with a [LoRaWAN HAT for Raspberry Pi](https://www.waveshare.com/wiki/SX1302_LoRaWAN_Gateway_HAT).
+> **Note**: The LoRaWAN Network Server is available on port 5000 (not secure) and port 5001 (secure), which needs to be mapped to the Docker host for access. If you need a LoRaWAN Gateway, you can use the open-source [Basic Station](https://github.com/lorabasics/basicstation) together with a [LoRaWAN HAT for Raspberry Pi](https://www.waveshare.com/wiki/SX1302_LoRaWAN_Gateway_HAT). The base URI follows the binding's ABNF, `lorawan://<host>/<devEUI>/<uplink|downlink>`, where `<host>` is the network-facing interface and `<devEUI>` is 16 hex digits; forms then use the relative target `uplink`, and the device identity is also declared as the thing-level term `lorav:devEUI`.
+
+> **Note**: A gated LoRaWAN field whose `lorav:presentWhen` condition is not met reads as `null` rather than zero, so "absent from this uplink" stays distinguishable from "present and zero". A gate names its discriminator by event name, or by `lorav:alias` when the two differ.
+>
+> For the `tlv` and `ctv` layouts, a value is located by scanning the uplink for its `lorav:tag` bytes rather than at a fixed offset, so a device may omit or reorder measurements between uplinks. Declare the tag composition once at thing level with `lorav:tagFields` and give each form its `lorav:tag`, as [Samples/MilesightEM300-TH.td.jsonld](Samples/MilesightEM300-TH.td.jsonld) does. A tag whose length disagrees with `lorav:tagFields` is rejected, since it would otherwise never match and the field would silently never appear. Several values may share one locator: order them with `lorav:slot` and reserve bytes between them with `lorav:padBefore`.
+
+> **Note**: LoRaWAN OTAA keys are never stored in Thing Descriptions. The binding states that root keys "are secrets and MUST NOT be embedded in `base`, `href`, or URI query strings" — they are declared as an `apikey` security scheme (conventionally named `appKey`, plus `nwkKey` for LoRaWAN 1.1.x) and their values injected at runtime. UA Edge Translator reads the key from the environment as `LORAWAN_APPKEY_<devEUI>` (or `LORAWAN_APPKEY` for a single-device deployment), and **rejects** any Thing Description that embeds a key in its base URI.
+
+> **Note**: LoRaWAN Gateway router configurations are plain JSON, not Thing Descriptions. A Basic Station `router_config` message describes the gateway's radio hardware — region, frequency range, data rates and SX1301 channel plan — and has no WoT affordances, so it is not modelled as an asset. Place the `router_config` JSON in the `settings` folder, named either after the gateway's DevEUI (`2CCF67FFFEFB3C8F.json`, 16 hex digits) or after the hardware model (`SX1301EU.json`), the latter serving as the default for any gateway without its own file. See [Samples/SX1301EU.json](Samples/SX1301EU.json) for an EU868 SX1301 example. These files are loaded when the network server starts, so a gateway is answered as soon as it sends its `version` message, without needing an asset to be onboarded first. Any other JSON in the `settings` folder is ignored: files are identified by their `"msgtype": "router_config"` field.
+
+> **Note**: The gateway must run [LoRa Basics Station](https://github.com/lorabasics/basicstation), **not** the legacy Semtech UDP packet forwarder. UA Edge Translator implements the Basics Station LNS protocol over WebSockets; the UDP forwarder's `PUSH_DATA`/`PULL_DATA` datagrams are a different protocol on a different transport and are silently ignored. Build Basics Station for the matching concentrator (`platform=corecell` for SX1302, `platform=rpi` for SX1301) and point `tc.uri` at `ws://<host>:5000` (plaintext, with `DISABLE_TLS` set) or `wss://<host>:5001` (TLS). Note that the gateway's `station.conf` does not carry the radio plan: the channel plan is supplied by this server at runtime through the `router_config` message described above.
 
 > **Note**: The OCPP Central System is available on port 19520 (not secure) and on port 19521 (secure), which needs to be mapped to the Docker host for access.
 
 > **Note**: Since Matter uses BluetoothLE and mDNS as the underlying network protocol for commissioning, Matter support is limited to running UA Edge Translator natively or with the --network=host argument as well as with the `-v /run/dbus:/run/dbus:ro` argument and, depending on your Linux distro, `--cap-add=NET_ADMIN`, within a Docker container! Also, if you are using the BlueZ stack on Linux, make sure that experimental features are enabled since Matter uses some Bluetooth features that are not enabled by default in this stack.
 
-> **Note**: OPC DA (OLE for Process Control Data Access) is a legacy protocol that relies on COM/DCOM and its support is limited to running UA Edge Translator natively on Windows on x86 CPUs and the OPC DA server must be located on the same machine as UA Edge Translator (i.e. no DCOM support).
+> **Note**: OPC DA (OLE for Process Control Data Access) is a legacy protocol that relies on COM/DCOM. Its support is limited to running UA Edge Translator natively on Windows on x86 CPUs, and the OPC DA server must be a local (out-of-process) COM server on the same machine as UA Edge Translator (i.e. no DCOM support). The driver implements the [W3C WoT OPC DA binding](https://w3c.github.io/wot-binding-templates/bindings/protocols/opcda/index.html) (`opcda://localhost/{ProgID}/`); `opc.da` Thing Descriptions are still accepted. See [OPC DA deployment](ProtocolDrivers/OPCDA/README.md).
+
+> **Note**: OPC Classic Alarms & Events follows the same native Windows x86 and local-server restrictions as OPC DA. The driver implements the [W3C WoT OPC A&E binding](https://w3c.github.io/wot-binding-templates/bindings/protocols/opcae/index.html) (`opcae://localhost/{ProgID}/`) and maps OPC UA Acknowledge, Enable/Disable and ConditionRefresh onto the A&E server. See [OPC A&E deployment](ProtocolDrivers/OPCAE/README.md) for prerequisites and configuration.
+
+> **Note**: OPC Classic Historical Data Access follows the same native Windows x86 and local-server restrictions as OPC DA. The driver implements the [W3C WoT OPC HDA binding](https://w3c.github.io/wot-binding-templates/bindings/protocols/opchda/index.html) (`opchda://localhost/{ProgID}/`) and exposes the historian's items as historizing OPC UA variables that support HistoryRead (raw, modified, processed and at-time) and HistoryUpdate. See [OPC HDA deployment](ProtocolDrivers/OPCHDA/README.md).
+
+> **Note**: The Aveva PI driver also exposes the PI Data Archive history of its tags through the PI Web API. A tag whose `href` names one stream (`streams/{webId}/value`, as generated by `BrowseAndGenerateTDAsync`, a WebId, an AF attribute path `\\AFServer\Database\Element|Attribute` or a PI point path `\\PIServer\Tag`) becomes an OPC UA variable that supports HistoryRead: raw (`streams/{webId}/recorded`), processed (`streams/{webId}/summary` for `Average`, `TimeAverage`, `Minimum`, `Maximum`, `Range`, `Count`, `PercentGood`, `StandardDeviationSample` and `StandardDeviationPopulation`, and `streams/{webId}/interpolated` for `Interpolative`) and at-time (`streams/{webId}/interpolatedattimes`). PI points and AF attributes with the `PI Point` data reference are historizing and also support HistoryUpdate: insert, replace, insert/replace, delete raw and delete at time are written unbuffered (`bufferOption=DoNotBuffer`) after checking with `recordedattime` whether a value exists at the time. Attributes with another data reference (for example a formula) have read-only history and static attributes have none. Values carry their PI quality: questionable values are Uncertain and system states such as `No Data`, `Shutdown` or `Comm Fail` are Bad with a matching status code. Each call requests at most 10000 values; longer reads continue with OPC UA continuation points. A raw read without an end time ends at the current time (`*`), so future data is not returned. Modified values (the PI audit trail) and the `Total` aggregate are not supported. When the connection is lost, the driver reconnects to the same PI Web API base URL, keeping its scheme, port and path.
 
 > **Note**: For testing the Matter asset interface, you will also need to create a Thread network using an OpenThread Border Router (OTBR). An open-source OTBR is available [here](https://openthread.io/guides/border-router) and runs on a Raspberry Pi equipped with a Thread radio USB dongle, the setup instructions are [here](https://github.com/make2explore/Open-Thread-Border-Router-on-RaspberryPi). If you need a Matter commissioning QR-code scanner/decoder, there is an online one [here](https://zxing.org/w/decode.jspx).
 
 > **Note**: The Modbus RTU interface requires access to a serial port on the host system. When running UA Edge Translator in a Docker container, make sure to map the serial port device into the container using the --device argument, e.g. `-v /dev/ttyUSB1:/dev/ttyUSB1`.
 
+> **Note**: The Beckhoff driver implements the [W3C WoT ADS binding](https://w3c.github.io/wot-binding-templates/bindings/protocols/ads/index.html) (vocabulary `https://www.w3.org/2026/wot/ads`, prefix `adsv`, which a Thing Description declares in its `@context`). The `base` of a Beckhoff asset has the format `ads://{host}[:{tcpPort}][/{amsNetId}:{amsPort}/]`, for example `ads://192.168.178.26/192.168.178.26.1.1:851/`: `{host}` is the IPv4 address or host name of the PLC, `{tcpPort}` the ADS/TCP port (default 48898), `{amsNetId}` the AMS Net ID of the PLC (default `{host}.1.1`, required when `{host}` is a host name) and `{amsPort}` the ADS port of the PLC runtime (default 851, the first TwinCAT 3 runtime). The binding does not name the AMS Net ID of the translator itself: it is taken from the `ADS_SOURCE_AMS_NET_ID` environment variable, or else is the first local IPv4 address followed by `.1.1`; the PLC needs an AMS route to it. TwinCAT accepts the TCP connection of an address it has no route for and closes it at once, which the driver reports as a missing AMS route. When the translator runs in a container, the PLC sees its connections come from the IP address of the container host, not of the container: give the route the host's IP address, and set `ADS_SOURCE_AMS_NET_ID` to the route's AMS Net ID (for example the host's IP address followed by `.1.1`), as the default would be derived from the container's own address. Each form has an `href` that names a symbol (`MAIN.sine`, `GVL.values[3]`; `[`, `]`, `%`, `?`, `#`, `:` and spaces are percent-encoded) or an `{indexGroup}/{indexOffset}` address (`0x4020/4`, `16417/35` for bit 3 of byte 4), the operations in `op`, `contentType` `application/octet-stream` and the ADS data type in `adsv:type`. All 22 binding types are supported: `adsv:BOOL`, `BYTE`, `WORD`, `DWORD`, `LWORD`, `SINT`, `USINT`, `INT`, `UINT`, `DINT`, `UDINT`, `LINT`, `ULINT`, `REAL`, `LREAL`, `STRING` and `WSTRING` (with `adsv:length` in characters, default 80), and `TIME`, `LTIME`, `TOD`, `DATE` and `DT`, which are exposed as ISO 8601 strings (`PT1.5S`, `13:45:30.250`, `2024-05-17`, `2024-05-17T13:45:30`). A one-dimensional array of a non-string type is a property of `type` `array` whose `minItems` and `maxItems` equal the `adsv:elementCount` of its form; it is read and written in one ADS request and a write must supply every element. A structure (TwinCAT DUT) is a property of `type` `object` whose form carries `adsv:structureDefinition` instead of `adsv:type`: its `adsv:typeName`, `adsv:byteSize` and `adsv:fields`, each field with an `adsv:name`, an `adsv:type` or a nested `adsv:structureDefinition`, an `adsv:byteOffset` and optionally `adsv:length` or `adsv:elementCount`; together with `adsv:elementCount` the form transfers an array of structures. A structure is read in one ADS request and exposed in OPC UA as a value of a structured DataType that the driver registers for each `adsv:typeName`; a write reads the structure first and replaces only the members supplied, so padding and omitted members keep their device values. The optional terms `adsv:indexGroup`/`adsv:indexOffset`, `adsv:scale`/`adsv:offset` (numeric types only), `adsv:timeout` (default 5000 ms) and `adsv:pollingTime` (default 1000 ms) are honoured. A form with `observeproperty` and `adsv:service` `AddDeviceNotification` is observed with ADS device notifications (`adsv:transmissionMode` `onChange` or `cyclic`, `adsv:cycleTime`, `adsv:maxDelay`) instead of polling; the notifications are deleted on `unobserveproperty` and when the asset disconnects. A form with only `writeproperty` reports the value it last wrote. Forms that break a rule of the binding, or whose `href` resolves to a different device than the `base`, are rejected when the asset is created. Thing Descriptions in the older format (`base` `ads://{localAddress}:{plcAddress}:{amsPort}` and `href` `{symbol}?{byteCount}` with an `xsd:` `type`) are still accepted and mapped onto the binding. See [Samples/cx-257846.td.jsonld](Samples/cx-257846.td.jsonld) and the Thing Model [Samples/Simple PLC.tm.jsonld](Samples/Simple%20PLC.tm.jsonld).
+
+> **Note**: The Beckhoff driver reads and writes variables by handle (`ReadByHandle`/`WriteByHandle`): it gets one handle per symbol on first use, keeps it until the asset disconnects and then releases all handles. Polling is the default and is preferred over device notifications, because a notification moves the polling into the real-time context of the PLC, where many notifications risk cycle overruns. When several variables of a Beckhoff asset are due in the same poll cycle, or one OPC UA Write sends several values to it, the driver transfers them with ADS sum commands, as the TwinCAT OPC UA Server does: one `ADSIGRP_SUMUP_READWRITE` (`0xF082`) gets all missing handles, one `ADSIGRP_SUMUP_READ` (`0xF080`) reads all values, one `ADSIGRP_SUMUP_WRITE` (`0xF081`) writes them or releases the handles. A sum command carries at most 500 sub-requests and 64 KiB, larger batches are split. Polls that arrive while a request is in flight are bundled into the next sum read as well. A variable the PLC rejects fails on its own, without failing the others or the connection. A device that refuses sum commands, such as some TwinCAT 2 controllers, is served one variable at a time. Device notifications are limited to 500 per asset (TwinCAT allows about 500 per connection); further forms that ask for `AddDeviceNotification`, and forms the PLC has no notification handle left for, are polled instead, with a log warning. While notifications are in use, the driver reads the symbol version of the PLC (`ADSIGRP_SYM_VERSION`) at most once per second: when the PLC program is downloaded again, it deletes the notifications and handles of the old program and registers each form anew on its next read; this check also notices a PLC that stopped answering. A handle that turns stale is refreshed and the request retried once.
+
+> **Note**: The Beckhoff driver also implements `BrowseAndGenerateTDAsync`, so a running PLC can be onboarded without a Thing Description: call `CreateAssetForEndpoint` with an `ads://{host}[:{tcpPort}][/{amsNetId}:{amsPort}/]` endpoint, for example `ads://192.168.178.26`. The translator then connects over the AMS route and uploads the PLC's symbol table (`ADSIGRP_SYM_UPLOADINFO2` / `ADSIGRP_SYM_UPLOAD`). It also uploads the data type table (`ADSIGRP_SYM_DT_UPLOAD`) for the layout of structures. Each symbol of an elementary type, each structure and each one-dimensional array of a non-string elementary type or of structures becomes a read-only, observable property with a binding form, using the same type mapping as the [`.tmc` import](#beckhoff-twincat--exporting-a-tmc-file). Multi-dimensional arrays, arrays of strings and pointers are skipped with a log warning, as are structure members the binding cannot describe (bit members, pointers, references, multi-dimensional arrays); if the data type table cannot be read, structures are skipped. The driver does not implement network discovery, so a Beckhoff PLC is not listed by `DiscoverAssets`.
+
+> **Note**: The Mitsubishi driver implements the [W3C WoT MC Protocol binding](https://w3c.github.io/wot-binding-templates/bindings/protocols/mcp/index.html) (vocabulary `https://www.w3.org/2026/wot/mcp`, prefix `mcpv`, which a Thing Description declares in its `@context`) with its own MC protocol client. The `base` of a Mitsubishi asset has the format `mcp://{host}:{port}[/{network},{station}/]`, for example `mcp://192.168.3.39:5007/0,255/`: `{host}` is the IPv4 address or host name of the PLC, `{port}` (required) the MC protocol TCP port configured in the PLC, `{network}` the network number (0-239, default 0) and `{station}` the station number (1-120, or 255 for the connected station, the default). The Thing-level terms `mcpv:series` (`iQ-R`, `iQ-L`, `iQ-F`, `Q`, `L` or `QnA`, default `Q`), `mcpv:frame` (`3E` or `4E`, default `3E`), `mcpv:dataCode` (`binary` or `ascii`, default `binary`), `mcpv:ioNumber` (default `0x03FF`) and `mcpv:moduleStation` (default 0) must match the PLC's settings. Each form has an `href` of the format `./{device}{number}:{type}[({length})]`, for example `./D100:REAL` (a REAL in D100/D101), `./W1A0:DINT`, `./X1F:BOOL` or `./D300:STRING(15)`, the operations in `op`, `contentType` `application/octet-stream` and the data type in `mcpv:type`. The supported bit devices are `X Y M L F V B SM SB DX DY TS TC SS SC CS CC`, and the supported word devices are `D W R ZR SD SW TN SN CN Z`; device numbers are hexadecimal for `X`, `Y`, `B`, `W`, `SB`, `SW`, `DX` and `DY` (octal for `X` and `Y` on iQ-F) and decimal for all other devices. All 12 binding types are supported: `mcpv:BOOL` (bit devices only, read and written bit-wise), `WORD`, `INT`, `UINT`, `DWORD`, `DINT`, `UDINT`, `REAL`, `LREAL`, `STRING` (Shift_JIS) and `WSTRING` (UTF-16) with `mcpv:length` in characters, and `TIME`, which is exposed as an ISO 8601 duration (`PT1.5S`). Multi-word values are transferred least significant word first and a value on a bit device occupies 16 bits per word; a value must fit in one Batch Read or Batch Write request of at most 960 words (or 7168 bits). A form with `mcpv:elementCount` transfers a one-dimensional array of consecutive devices as a whole, for example `./D400:REAL` with `mcpv:elementCount` 10 for D400 to D419, on an `array` property whose `minItems`/`maxItems` equal the element count; `mcpv:BOOL` arrays are transferred bit-wise, strings have the stride of their `mcpv:length`, `mcpv:scale`/`mcpv:offset` apply to each element and a write must supply every element. A form with `mcpv:structureDefinition` instead of `mcpv:type` (`mcpv:typeName`, `mcpv:wordSize` and `mcpv:fields` with `mcpv:name`, `mcpv:type` or a nested `mcpv:structureDefinition`, `mcpv:wordOffset`, `mcpv:bitOffset` for `BOOL` members, `mcpv:length` for strings and `mcpv:elementCount`) transfers a structure label assigned to devices in one request, for example `./D2000`; its `object` property is exposed as an OPC UA structured DataType, one per `mcpv:typeName`, and a write reads the structure first so that members missing from the value and unused words and bits are kept. The optional terms `mcpv:device`/`mcpv:deviceNumber` (which must agree with the `href`), `mcpv:service` (`BatchRead` or `BatchWrite`), `mcpv:scale`/`mcpv:offset` (numeric types only), `mcpv:timeout` (default 5000 ms, sent as the monitoring timer) and `mcpv:pollingTime` (default 1000 ms) are honoured; `observeproperty` is realized by polling. Forms that break a rule of the binding, or whose `href` resolves to a different PLC than the `base`, are rejected when the asset is created. Thing Descriptions in the older format (`base` `mcp://{host}:{port}` and `href` `{device}{number}[?{byteCount}]` with an `xsd:` `type`) are still accepted and mapped onto the binding (`xsd:float` to `REAL` or `LREAL`, `xsd:integer` to `INT` or `DINT`, `xsd:boolean` to `BOOL` and `xsd:string` to `STRING`); unlike before, the `S` (step relay) device is no longer supported and `xsd:boolean` forms on word devices are rejected. The driver implements neither network discovery nor browsing: `BrowseAndGenerateTDAsync` throws `NotImplementedException` after checking the endpoint, so provide a Thing Description. See [Samples/Mitsubishi_MC_PLC.td.jsonld](Samples/Mitsubishi_MC_PLC.td.jsonld).
+
+> **Note**: Like the Beckhoff driver, the Siemens, Rockwell, Mitsubishi, Modbus TCP and Modbus RTU drivers implement `IBatchAsset`, so all tags of an asset that are due in the same poll cycle, and all values one OPC UA Write sends to it, are transferred with as few requests as the protocol allows. In every driver, a tag the device rejects fails on its own without failing the others, and only a lost connection or a timeout fails the whole batch and reconnects the asset.
+> * **Siemens**: S7Comm multi-variable requests (Read Var and Write Var with up to 20 items), packed so that both the request and the response fit the negotiated PDU size; an item larger than the PDU is transferred on its own. A CPU that refuses multi-variable requests is served one item at a time until the next connect.
+> * **Rockwell**: forms that name the same tag (and element count) are read once and decoded for each form, and the distinct tags are read concurrently, so that libplctag packs the requests into CIP Multiple Service Packets. Writes to members of the same tag are serialized, each tag is read, modified and written once for all its members, and the tags stay open between batches.
+> * **Mitsubishi**: Multiple Block Batch Read (`0406`) reads up to 120 blocks with 960 points in one request, where the `mcpv:BOOL` values of a bit device share the 16-bit words of their block. Values of word types are written with Multiple Block Batch Write (`1406`, 120 blocks, 960 points including four points per block) and `mcpv:BOOL` values with Random Write in bit units (`1402`, 188 bits). Structures, which are written over the words the PLC holds, and the contacts and coils of timers and counters (`TS TC SS SC CS CC`) use Batch Read and Batch Write. A PLC that answers a multiple block or random command with end code `C059` (not supported) is served one tag at a time until the next connect; a tag the PLC rejects in a batch is transferred on its own from then on.
+> * **Modbus TCP and RTU**: tags of the same unit and data table whose address ranges touch or overlap are coalesced into one request, up to 125 registers or 2000 bits per read (FC 1 to 4) and 123 registers or 1968 coils per write (FC 15 and 16). When a coalesced block fails with a Modbus exception, for example because of an unmapped register between two tags, its tags are retried one by one.
+
+> **Note**: The IEC61850 driver is an MMS client built on [libiec61850](https://github.com/mz-automation/libiec61850) v1.6.0. The `base` of an IEC61850 asset has the format `iec61850://{host}[:{port}]`, for example `iec61850://192.168.1.20` (`{port}` defaults to 102; IPv6 addresses need brackets). Each form has an `href` that names a data attribute by its object reference and functional constraint, `{LD}/{LN}.{DO}.{DA}?fc={FC}` or `{LD}/{LN}.{DO}.{DA}[{FC}]`, for example `simpleIOGenericIO/GGIO1.AnIn1.mag.f?fc=MX`; an `href` without a functional constraint uses `SP`, as before, and an invalid `href` is rejected when the asset is created. The form `type` (`Float`, `Double`, `Boolean`, `Integer`, `Long`, `UnsignedShort`, `String`, `DateTime`, ...) selects the OPC UA data type. A write reads the attribute first and sends the value with the MMS type and float width the server reported. `BrowseAndGenerateTDAsync` walks the logical devices, logical nodes and data objects of the server and generates a property for each basic data attribute with the functional constraint `ST` or `MX` (read-only) or `SP` (writable); configuration, description and control-block attributes are left out. The driver does not implement network discovery. The native library ships with the driver under `runtimes/{rid}/native` for Linux x64 and ARM64 and for Windows x64, x86 and ARM64, and the driver loads the one that matches the process. It is built without TLS (mbedtls), and the Windows builds also lack GOOSE and Sampled Values, which the driver does not use. [ProtocolDrivers/IEC61850/native/build-native.ps1](ProtocolDrivers/IEC61850/native/build-native.ps1) rebuilds all five libraries reproducibly in Docker (GCC on Debian bookworm for Linux, llvm-mingw for Windows, so no Visual C++ runtime is needed). The build applies [libiec61850-connect-state-race.patch](ProtocolDrivers/IEC61850/native/libiec61850-connect-state-race.patch). It fixes a race in libiec61850 that could leave a freshly connected client in the `CONNECTING` state, so its first requests failed with a lost connection. libiec61850 and its C# wrapper in `ProtocolDrivers/IEC61850/IEC61850forCSharp` are licensed under the GPLv3.
+
+> **Note**: The KNX driver implements a draft KNX protocol binding for W3C WoT (vocabulary `https://www.w3.org/2026/wot/knx`, prefix `knxv`, which a Thing Description declares in its `@context`; the W3C has not published a KNX binding yet, so the vocabulary may still change) with its own KNXnet/IP client. The `base` of a KNX asset has the format `knx://{host}[:{port}]/`, for example `knx://192.168.1.10:3671/`: `{host}` is the IPv4 address or host name of a KNXnet/IP interface or router and `{port}` its UDP port (default 3671). With a unicast `{host}` the driver opens a tunnelling connection on the link layer, uses the individual address the interface assigns, checks the connection every 60 seconds and reconnects when the interface stops answering. With a multicast `{host}`, normally the KNXnet/IP routing group `224.0.23.12`, it joins that group instead, sends with the Thing-level `knxv:individualAddress` (default `15.15.255`) and pauses when a router reports `ROUTING_BUSY`. The Thing-level `knxv:timeout` (1 to 60000 ms, default 3000) limits how long a read waits for its response and a write for its confirmation. Each property has exactly one form. Its `href` is a group address in the three-level (`1/2/3`), two-level (`1/515`) or free (`2563`) notation, either relative to the `base` (`./1/2/3`) or absolute (`knx://192.168.1.10:3671/1/2/3`). The form also has the operations in `op` (`readproperty`, `writeproperty` and `observeproperty`), `contentType` `application/octet-stream` and the datapoint type in `knxv:dpt`, written as `9.001`, `9`, `DPT-9` or as the ETS identifier `DPST-9-1`. When a device reports its state on a different group address than the one it is switched on, as most switch and dimmer actuators do, the form names the state address in `knxv:statusAddress`: reads use it, writes use the `href`. The supported datapoint types and the property `type` each needs are:
+>
+> * `boolean`: DPT 1.
+> * `integer`: DPT 2 and 3 (the raw control and value bits), 5 (except 5.001 and 5.003), 6, 7, 8 (except 8.010), 12, 13, 17, 18, 20, 29 and 232 (232.600 as `0xRRGGBB`, which may also be written as `#RRGGBB`). A `number` property is accepted for all of them as well.
+> * `number`: DPT 5.001 (0 to 100 %), 5.003 (0 to 360 °), 8.010, 9 (the KNX 2-byte float) and 14.
+> * `string`: DPT 4 (one character), 10 (`HH:mm:ss`), 11 (`yyyy-MM-dd`) and 16 (up to 14 characters).
+>
+> Values that do not fit their datapoint type are rejected. KNX devices send their changes on the bus themselves, and the bus runs at only 9600 bit/s, so the driver does not poll the devices. Instead it keeps the last value of every group telegram it receives, and a read returns that value. It sends a `GroupValue_Read` only when no value has been received for the address yet, or when the value is older than the form's `knxv:maxAge` (at least 1000 ms; without it a received value never expires). An address that does not answer is asked again at most once a minute, or once per `knxv:maxAge` if that is shorter, and reads `WaitingForInitialData` until it answers. `knxv:pollingTime` (at least 100 ms, default 1000 ms) only sets how often the OPC UA variable is updated from the received values. A write sends a `GroupValue_Write` to the `href`. Over tunnelling the write completes only when the interface confirms with `L_Data.con` that the telegram went out on the bus, and a negative or missing confirmation fails the write. Routing has no confirmation. The asset implements `IBatchAsset`: the read requests of all due addresses are sent back to back and their responses are awaited together, while writes are sent one after the other, because KNX has no service that writes several group addresses. The binding maps no actions. `DiscoverAssets` sends a KNXnet/IP search request to `224.0.23.12` on every network interface that supports multicast, and lists each interface or router that answers as `knx://{address}:{port}/`. KNX devices cannot be asked for their group addresses, so `BrowseAndGenerateTDAsync` throws `NotImplementedException` after checking the endpoint, and `CreateAssetForEndpoint` returns `BadNotImplemented`; provide a Thing Description with the properties from the group address list of the ETS project, or [generate one](#connected-devices-devices) on the dashboard. Forms that break a rule of the binding, or whose `href` resolves to a different endpoint than the `base`, are rejected when the asset is created. Since KNXnet/IP uses UDP, and routing and discovery use multicast, KNX support is limited to running UA Edge Translator natively or with the --net=host argument within a Docker container. See [Samples/KNX_Building.td.jsonld](Samples/KNX_Building.td.jsonld).
+
 > **Note**: Avoid `--privileged` in production deployments — it disables the user namespace, capability set, and seccomp/AppArmor confinement that the rest of the hardening relies on.
+
+## Installing on Windows (MSI)
+
+As an alternative to the container images, UA Edge Translator can run natively on Windows (Windows 10/Windows Server 2016 or later) as a Windows service. The Windows MSI installers are built by the [Docker (Driver Pack)](.github/workflows/driver-pack.yml) workflow next to the driver-pack image and are hosted on GitHub:
+
+* **Releases**: every `v*` release has the MSIs attached, see [Releases](https://github.com/OPCFoundation/UA-EdgeTranslator/releases).
+* **Latest main build**: the pre-release [windows-installer-latest](https://github.com/OPCFoundation/UA-EdgeTranslator/releases/tag/windows-installer-latest) is replaced by every build of `main`.
+
+Each build also has a [build provenance attestation](https://docs.github.com/actions/security-for-github-actions/using-artifact-attestations), which can be checked with `gh attestation verify UAEdgeTranslator-<version>-x64.msi --repo OPCFoundation/UA-EdgeTranslator`.
+
+There are two MSIs, which install the same service, so installing one replaces the other:
+
+| MSI | Use it for |
+|---|---|
+| `UAEdgeTranslator-<version>-x64.msi` | 64-bit Windows. Includes every protocol driver of the driver pack except OPC DA, OPC A&E and OPC HDA. |
+| `UAEdgeTranslator-<version>-x86.msi` | The OPC Classic (OPC DA, A&E and HDA) drivers, which are 32-bit COM clients and only load in the 32-bit server. Includes all other drivers as well. Runs as a 32-bit process on 64-bit Windows too. |
+
+A process can only load binaries of its own architecture: the 64-bit server cannot load the 32-bit OPC Classic drivers (or the 32-bit COM components they use), which is why they are only in the x86 MSI. All other drivers are built as AnyCPU and load in either server; the MSI build checks every binary of the package and fails if one cannot be loaded by the packaged server.
+
+The MSI installs the self-contained server (no .NET runtime needs to be installed) to `C:\Program Files\OPC Foundation\UA Edge Translator` (`C:\Program Files (x86)\...` for the x86 MSI). The drivers are installed automatically along with the translator: the MSI ships the drivers of the driver pack in `drivers\<name>`, together with the driver pack's signed [allow-list](#protocol-driver-allow-list-trust-manifest) (`drivers\drivers.allowlist.json` and `drivers.allowlist.sigstore.json`), so only the signed driver binaries are loaded. Like in the container, verifying the allow-list signature needs access to the Sigstore services; for air-gapped machines see `DRIVER_ALLOWLIST_OFFLINE_MODE`. The MSI registers the Windows service `UAEdgeTranslator` (display name "UA Edge Translator", automatic start, running as LocalSystem and restarted after a failure), a Start menu shortcut to the [diagnostics dashboard](#diagnostics-dashboard-web-ui) on http://localhost:8081 and, unless disabled, a Windows Firewall rule for OPC UA (TCP port 4840).
+
+The installer UI asks for the OPC UA username and password (see [Mandatory Environment Variables](#mandatory-environment-variables)), the application name and whether to add the firewall rule. The username and password are required: the installation does not continue without both, and an unattended installation without them fails (exit code 1603) before anything is installed. For an unattended installation pass them as properties:
+
+```
+msiexec /i UAEdgeTranslator-<version>-x64.msi /qn OPCUA_USERNAME=admin OPCUA_PASSWORD=<password> APP_NAME=MyEdgeTranslator FIREWALL=0
+```
+
+| Property | Description |
+|---|---|
+| `OPCUA_USERNAME`, `OPCUA_PASSWORD` | Required. Credentials OPC UA clients and the dashboard log in with; the service is started at the end of the installation. They are kept on upgrade and repair, so an upgrade may leave both empty to keep the stored credentials (switching between the x64 and the x86 MSI needs them again, as the two use different registry views). |
+| `APP_NAME` | Optional OPC UA application name (default `UAEdgeTranslator`). Kept on upgrade. |
+| `FIREWALL` | `1` (default) adds the inbound firewall rule for TCP port 4840; pass `FIREWALL=0` to leave the firewall unchanged. |
+| `INSTALLFOLDER` | Installation folder. |
+
+The service has no container environment, so it reads its [environment variables](#optional-environment-variables) from the registry key `HKEY_LOCAL_MACHINE\SOFTWARE\OPC Foundation\UA Edge Translator\Environment` (`HKEY_LOCAL_MACHINE\SOFTWARE\WOW6432Node\OPC Foundation\UA Edge Translator\Environment` for the x86 MSI): every string value of the key is set as the environment variable of the same name, overriding the system environment. The installer writes `OPCUA_USERNAME`, `OPCUA_PASSWORD` and `APP_NAME` there; add further variables (for example `UACLURL` or `ADS_SOURCE_AMS_NET_ID`) as string values and restart the service. Only SYSTEM and Administrators can read the key. As with containers, settings saved on the dashboard's Settings page override these values.
+
+The service uses the installation folder as its working directory, so its data lives in `pki`, `settings`, `nodesets` and `logs` below it, the same folders the container uses in `/app`. The installer restricts these folders to SYSTEM and Administrators, as `pki` holds the private key of the application certificate. Manage the service with `services.msc` or PowerShell, for example `Restart-Service UAEdgeTranslator`; the service log is written to `logs\ua-edgetranslator-<date>.log`.
+
+An upgrade (installing a newer MSI) keeps the configuration, the certificates, the Thing Descriptions and the logs, but replaces the installed files, including `Ua.Edge.Translator.Config.xml`. An uninstall removes the program files, the service, the shortcut and the firewall rule, but keeps the data folders and the `Environment` registry key; delete them manually for a complete removal.
+
+> **Note**: The MSIs contain the Windows build of the Matter driver (target framework `net11.0-windows10.0.26100.0`), which commissions Matter devices over the Windows Bluetooth LE stack instead of BlueZ, so the machine needs a Bluetooth LE adapter for commissioning. The LoRaWAN Network Server (ports 5000/5001) and the OCPP Central System (ports 19520/19521) listen on the host directly; open them in the Windows Firewall if gateways or charge points connect from other machines.
+
+> **Note**: A verbose MSI log (`msiexec /l*v`) can contain the values written to the registry, including `OPCUA_PASSWORD`. Protect or delete such logs.
+
+To build the MSIs yourself, install the [.NET SDK](https://dotnet.microsoft.com/download) and run `Installer\build-msi.ps1 -Platform x64` (or `-Platform x86`) on Windows. Without `-DriversDir` the script publishes the drivers from source, unsigned and therefore without allow-list enforcement; with `-DriversDir` it packages a downloaded driver pack (the `driverpack-*`, `msidriver-*` and `drivers-allowlist` artifacts of the Docker (Driver Pack) workflow; `msidriver-<name>` is the Windows build of a driver, currently Matter, which is covered by the signed allow-list but not part of the Linux driver pack image, and replaces `driverpack-<name>` in the MSI). The MSI is written to `Installer\bin`. The installer is built with the [WiX Toolset](https://wixtoolset.org/) v6, which is subject to the [WiX Open Source Maintenance Fee](https://wixtoolset.org/osmf/).
 
 ## Running UA Edge Translator from a Docker environment
 
@@ -101,16 +203,38 @@ UA Edge Translator is available as a pre-built Docker container (supporting both
 docker volume create translator_drivers
 
 # 2) Copy drivers from the driver-pack image into the volume
-docker run --rm -v translator_drivers:/out ghcr.io/opcfoundation/ua-edgetranslator-drivers:main /bin/sh -c 'cp -a /drivers/. /out/'
+docker run --rm \
+  -v translator_drivers:/out \
+  ghcr.io/opcfoundation/ua-edgetranslator-drivers:main \
+  /bin/sh -c 'cp -a /drivers/. /out/'
 
-# 3) Run UA Edge Translator with the drivers volume mounted to /app/drivers
-docker run -d --name ua-edge-translator -v translator_drivers:/app/drivers -e OPCUA_USERNAME="REPLACE_ME" -e OPCUA_PASSWORD="REPLACE_ME" -p 4840:4840 ghcr.io/opcfoundation/ua-edgetranslator:main
+# 3) Create a persistent settings directory
+sudo mkdir -p /uaedgetranslator/settings
+
+# 4) Determine the UID and GID used by the container
+docker run --rm --entrypoint id ghcr.io/opcfoundation/ua-edgetranslator:main
+
+# 5) Set ownership of the settings directory
+sudo chown -R <UID>:<GID> /uaedgetranslator/settings
+
+# 6) Run UA Edge Translator
+docker run -itd \
+  --name ua-edge-translator \
+  --restart unless-stopped \
+  -v translator_drivers:/app/drivers \
+  -v /uaedgetranslator/settings:/app/settings \
+  -e OPCUA_USERNAME="REPLACE_ME" \
+  -e OPCUA_PASSWORD="REPLACE_ME" \
+  -p 4840:4840 \
+  -p 8081:8081 \
+  ghcr.io/opcfoundation/ua-edgetranslator:main
 ```
+
+> **Note**: UA Edge Translator writes runtime configuration data to /app/settings. When using a bind mount for this directory, the host directory must be writable by the user running UA Edge Translator inside the container. The bind mount also preserves the settings when the container is removed or recreated.
 
 In addition, the following folders within the Docker container store certificates, secrets and settings and should be mapped and persisted (-v argument in Docker command line) to the Docker host to encrypted folders, e.g. protected folders using BitLocker:
 * `/app/logs` (log files)
 * `/app/pki` (certificates and keys)
-* `/app/settings` (WoT Thing Descriptions)
 * `/app/nodesets` (OPC UA nodesets for referenced companion specifications)
 * `/app/drivers` (protocol driver DLLs, see above)
 
@@ -246,6 +370,8 @@ Alternatively, OPC Publisher exposes IoT Hub direct methods (`PublishNodes_V1`, 
 
 ## Mandatory Environment Variables
 
+All environment variables of UA Edge Translator itself can also be viewed and changed on the dashboard's [Settings](#settings-settings) page. Values saved there are persisted in `settings/translator-settings.json` and take precedence over the environment. Variables read by protocol drivers (for example `OPCUA_CLIENT_USERNAME`, `DISABLE_TLS` or `REDFISH_USERNAME`) are not shown there, as the drivers are independent of the translator; set them in the environment.
+
 * `OPCUA_USERNAME` - OPC UA username to connect to UA Edge Translator. **The server refuses to start if this is missing or empty.**
 * `OPCUA_PASSWORD` - OPC UA password to connect to UA Edge Translator. **The server refuses to start if this is missing or empty.**
 
@@ -258,6 +384,7 @@ Alternatively, OPC Publisher exposes IoT Hub direct methods (`PublishNodes_V1`, 
 * `OPCUA_CLIENT_USERNAME` - OPC UA client username to connect to an OPC UA asset.
 * `OPCUA_CLIENT_PASSWORD` - OPC UA client password to connect to an OPC UA asset.
 * `DISABLE_ASSET_CONNECTION_TEST` - Set to `1` to disable the connection test when mapping an asset to OPC UA.
+* `DELETE_WOT_FILE_ON_ASSET_DELETE` - Set to `1` to also delete an asset's Thing Description file (`settings/<asset name>.jsonld`) when the asset is deleted, through the OPC UA `DeleteAsset` method or the **Delete** button on the dashboard's [Connected Devices](#connected-devices-devices) page. Disabled by default: deleting an asset then only offboards it (removes its OPC UA nodes, disconnects the driver and prunes its tags) and keeps the file, so the asset is onboarded again on the next restart. Thing Description files are deleted from the [WoT Files](#wot-files-wot) page.
 * `IGNORE_PROVISIONING_MODE` - Set to `1` to ignore provisioning mode and allow access to WoT-Connectivity-related OPC UA nodes in the address space. This also takes manual control of client-certificate trust: while the issuer store is empty, untrusted client certificates are **rejected** (not auto-accepted) and must be trusted manually. See [Provisioning mode, `IGNORE_PROVISIONING_MODE` and client-certificate trust](#provisioning-mode-ignore_provisioning_mode-and-client-certificate-trust).
 * `OPC_UA_GDS_ENDPOINT_URL` - The endpoint URL of an OPC UA Global Discovery Server on the network, which will then be used during network discovery.
 * `DISABLE_TLS` - Set to `1` to turn off TLS for OCPP and LoRaWAN connections.
@@ -268,6 +395,29 @@ Alternatively, OPC Publisher exposes IoT Hub direct methods (`PublishNodes_V1`, 
 * `DRIVER_ALLOWLIST_OFFLINE_MODE` - Set to `allow-hash-only` to permit hash-only enforcement of the driver allow-list when the Sigstore bundle is missing or cannot be verified (intended for air-gapped deployments). Unset by default, meaning the loader is **fail-closed** and refuses to load any driver if the manifest is not signed and verified.
 * REDFISH_USERNAME - Username for authentication to Redfish assets.
 * REDFISH_PASSWORD - Password for authentication to Redfish assets.
+* `DISABLE_WOTCON_REGISTRY` - Set to `1` to turn off the WoT Connectivity 1.1 registry (**preview**, enabled by default). See [WoT Connectivity 1.1 registry (preview)](#wot-connectivity-11-registry-preview).
+* `WOTCON_MANAGEMENT_ROLE` - NodeId of the role required to call the asset-management methods (`CreateAsset`, `DeleteAsset`, `CreateAssetForEndpoint`, `DiscoverAssets`, `ConnectionTest`, WoT file writes). Defaults to the well-known `ConfigureAdmin` role (`i=15716`).
+* `COPILOT_GITHUB_TOKEN` - GitHub token with GitHub Copilot access. When set, together with an installed [GitHub Copilot CLI](https://github.com/github/copilot-cli), **Suggest projection** on the dashboard's [Projections](#projections-projections) page uses a GitHub Copilot agent, and the **Add** dialog of the [Connected Devices](#connected-devices-devices) page can generate the Thing Description of an asset its protocol driver cannot browse. Unset by default, in which case only the built-in heuristic is used and Thing Descriptions are not generated. See [Configuring GitHub Copilot for Suggest projection](#configuring-github-copilot-for-suggest-projection).
+* `COPILOT_CLI_PATH` - Path to the GitHub Copilot CLI executable used by the agent. Defaults to `copilot` (`copilot.exe` on Windows) on the `PATH`. The container image ships the CLI as `/usr/local/bin/copilot`, so this is not needed there.
+* `COPILOT_MODEL` - Model the GitHub Copilot agent uses, e.g. claude-sonnet-5.5 or gpt-6.2-sol. Defaults to the Copilot CLI default (currently claude-sonnet-5.5). The model that actually answered is shown in the dashboard and logged: see [Configuring GitHub Copilot](#configuring-github-copilot-for-suggest-projection), step 4.
+
+## WoT Connectivity 1.1 registry (preview)
+
+> **Preview:** this feature is built on the `OPCFoundation.NetStandard.Opc.Ua.WotCon.*` preview packages. Its address space, behaviour and storage format may change in future releases.
+
+In addition to the WoT Connectivity 1.02 asset management under `Objects/WoTAssetConnectionManagement`, UA Edge Translator hosts the WoT Connectivity 1.1 registry (based on xRegistry). It is enabled by default; set `DISABLE_WOTCON_REGISTRY=1` to turn it off.
+
+* **Where to find it:** `Objects/Server/WoTRegistry` (namespaces `http://opcfoundation.org/UA/WoT-Con/` and `http://opcfoundation.org/UA/xRegistry/`). It exposes `CreateGroup`, `GetOrCreateGroup`, `Refresh`, `RegistryId`, `RefreshGeneration` and `Labels`. Groups and their Thing Description resources appear below it.
+* **Device access:** Thing Descriptions stored in the registry are materialized into the address space and their forms are served by the installed protocol drivers, so reads, writes, actions and events reach the devices just like assets onboarded through `CreateAsset`. Companion-specification nodesets referenced by a Thing Description are fetched from the UA Cloud Library (`UACLURL`, `UACLUsername`, `UACLPassword`).
+* **Storage:** registry content is persisted in `settings/wot-registry`; mount `settings` on a persistent volume to keep it across restarts.
+* **Security:** registry mutations require an authenticated (non-anonymous) session over a `SignAndEncrypt` secure channel. Asset endpoints that target cloud metadata services are rejected.
+* **Provisioning mode:** while the server is in provisioning mode, reads, writes and actions on registry Things are refused (unless `IGNORE_PROVISIONING_MODE` is set), matching the access restrictions of the WoT v1.02 asset management. The server still connects to a Thing's device when the Thing is materialized; only data operations are blocked.
+* **Coexistence:** assets onboarded through the WoT v1.02 methods are not migrated into the registry; both mechanisms run side by side.
+* **Import of `settings`:** every WoT file (`*.jsonld`) in `settings` is imported into the registry at startup as a Thing Description resource named after the file. An unchanged file is skipped, so restarts do not create new versions; a changed file becomes the resource's new default version. Deleting a file from `settings` does not remove it from the registry.
+* **Normalization on import:** files written for the WoT v1.02 asset management are adapted to the WoT-Binding vocabulary the registry requires, without changing the file on disk:
+  * `uav:object` is added to `@type` when it only says `Thing` (the registry rejects a plain `Thing` with `WOT3001`). Thing Models (`tm:ThingModel`) are left alone.
+  * The `uav` prefix is rebound to `http://opcfoundation.org/UA/WoT-Binding/`. If the file bound `uav` to another namespace (for example a companion specification), that namespace is kept as the next free `nsN` context entry, so its companion model is still loaded, and the authored `uav:mapToNodeId`, `uav:mapToType` and `uav:mapByFieldPath` terms stay in place as WoT-Binding target mappings.
+  * When the file states no `uav:browsePathAnchor`, it is anchored at the Objects folder (`nsu=http://opcfoundation.org/UA/;i=85`) and a `uav:componentOf` link to the Objects folder is added, so the materialized asset appears directly below `Objects`. A stated anchor is kept as is.
 
 ## Provisioning
 UA Edge Translator supports provisioning via GDS Server Push functionality as described in part 12 of the OPC UA specification. Until an issuer certificate is provided in the issuer certificate store of UA Edge Translator, it is in provisioning mode and **access to the WoT-Connectivity-related OPC UA nodes and mapped asset tags in its address space is restricted**. An issuer certificate can be provided as part of the GDS Server Push mechanism or by manually copying a certificate into the issuer certificate store found in the /app/pki/issuer/certs directory. During provisioning, all client certificates are auto-accepted by UA Edge Translator, but afterwards they need to be manually trusted by copying them from the rejected certificate store to the trusted certificate store (or with the **Trust** button on the [Certificates dashboard](#certificates-certificates)), unless of course the certificates were already trusted (for example because they were provided by the GDS Server Push mechanism). These stores can also be found in the /app/pki/ folder.
@@ -299,14 +449,14 @@ UA Edge Translator can be controlled through the use of just 2 OPC UA methods (a
 
 ### Asset name rules
 
-Asset names supplied to `CreateAsset` / `CreateAssetForEndpoint`, the `name` field of an uploaded Thing Description, and `*.jsonld` filenames placed in `settings/` must:
+An asset is always named after the `name` field of its Thing Description, whatever its `*.jsonld` file in `settings/` is called; that name also names the asset's OPC UA node, its namespace URI, the file the asset is persisted as (`settings/<name>.jsonld`) and, for the [WoT Connectivity 1.1 registry](#wot-connectivity-11-registry-preview), the registry resource each file in `settings/` is imported as. A Thing Description without a `name` falls back to its `title` for the registry resource. Asset names supplied to `CreateAsset` / `CreateAssetForEndpoint` and the `name` field of every Thing Description (uploaded, imported or placed in `settings/`) must:
 
 * be 1-128 characters long,
 * contain only ASCII letters, digits, `.`, `_` or `-`,
 * not start with `.`, and
 * not contain path separators or relative-path segments (`..`, `/`, `\`, etc.).
 
-Names that don't satisfy these rules are rejected with `BadInvalidArgument` and logged. The restriction prevents a client from writing outside `settings/` or hijacking another asset's polling state through a path-traversal name.
+Names that don't satisfy these rules are rejected with `BadInvalidArgument` and logged; they are never rewritten into a valid name. A file in `settings/` with an invalid Thing Description `name` is skipped at startup and by **Onboard All**. The restriction prevents a client from writing outside `settings/` or hijacking another asset's polling state through a path-traversal name.
 
 ## Diagnostics Dashboard (Web UI)
 
@@ -314,9 +464,11 @@ Alongside the OPC UA control/data plane, UA Edge Translator hosts a lightweight,
 
 > **Accessing the dashboard:** open `http://localhost:8081`. When running in Docker with the default bridge networking, publish the port by adding `-p 8081:8081` to your `docker run` command; with `--network=host` it is reachable directly on the host. The port is declared via `EXPOSE 8081` in the [Dockerfile](UAServer/Dockerfile).
 >
-> The dashboard is unauthenticated HTTP intended for local/operator diagnostics — do not expose port `8081` directly to untrusted networks.
+> **Authentication is mandatory.** The dashboard is protected with HTTP Basic authentication using the same `OPCUA_USERNAME` / `OPCUA_PASSWORD` credentials required to start the server (see [Mandatory Environment Variables](#mandatory-environment-variables)). Every request must supply these credentials; unauthenticated requests receive `401 Unauthorized`. Because HTTP Basic sends credentials Base64-encoded (not encrypted), still avoid exposing port `8081` directly to untrusted networks and place it behind a TLS-terminating reverse proxy when remote access is required.
 
 The UI provides the following sections:
+
+> **Version:** UA Edge Translator and its protocol drivers are versioned `major.minor.patch.build`, e.g. `1.3.0.42`. The version is set by `VersionPrefix` in [Directory.Build.props](Directory.Build.props); the build number is the GitHub Actions run number of the workflow that built the image or driver pack (`/p:BuildNumber=<n>`) and `0` for local builds. The full version is shown below the product name in the sidebar, on the Overview page (together with the build number and commit) and for each driver on the Protocol Drivers page; it is also reported as the OPC UA server's `SoftwareVersion` and `BuildNumber`.
 
 ### Overview (`/`)
 
@@ -330,29 +482,128 @@ The effective server configuration as resolved by the OPC UA stack: endpoints, e
 
 ![UA Edge Translator — OPC UA Settings page](docs/screenshots/diagnostics-opcua-settings.png)
 
+### Address Space (`/explorer`)
+
+An OPC UA address-space browser for the running server. The left pane is a tree rooted at the server's `Root` folder, so both the instance hierarchy (`Objects`) and the type hierarchy (`Types` — ObjectTypes, VariableTypes, DataTypes and ReferenceTypes) are browsable, alongside `Views`. Each node carries a badge indicating its NodeClass, explained by the legend above the tree, and variable nodes show their **current value inline, refreshed every second**. Complex values (structures/UDTs) are decoded into their named fields rather than shown as raw bytes. A **namespace** dropdown highlights every node belonging to the selected namespace in bold, which makes it easy to see exactly what a given asset or companion specification contributes to the address space. Selecting a node shows its details on the right: attributes, the value block (value, status, timestamps, data type, value rank and access levels), decoded structure fields, and the node's forward and inverse references. The tree is re-browsed periodically so assets onboarded while the page is open appear automatically.
+
+![UA Edge Translator — Address Space page](docs/screenshots/diagnostics-addressspace.png)
+
 ### Connected Devices (`/devices`)
 
-The southbound asset connection status — one row per onboarded asset, showing its name, detected protocol, remote endpoint, mapped tag count and a connected/disconnected status pill.
+The southbound asset connection status — one row per onboarded asset, showing its name, detected protocol, remote endpoint, mapped tag count and a connected/disconnected status pill. A **Delete** button on each row offboards the asset through the same code path as the OPC UA `DeleteAsset` method. Its Thing Description file is kept in `settings/` unless [`DELETE_WOT_FILE_ON_ASSET_DELETE`](#optional-environment-variables) is set. An **Add** button in the page header asks for an asset endpoint and name, and a **Discover** button asks every protocol driver for assets on the network (`DiscoverAssets`) and lists each new endpoint as an extra row with an editable asset name and a **Create** button. Both browse the asset and onboard it (`CreateAssetForEndpoint`).
+
+Some protocols cannot list the data points of an asset: Modbus TCP and RTU, HTTP, Matter, LoRaWAN, KNX and Mitsubishi MC protocol. Their drivers throw `NotImplementedException` from `BrowseAndGenerateTDAsync`, so `CreateAssetForEndpoint` returns `BadNotImplemented` with the driver's reason and creates no asset. The dialog then switches to **Generate Thing Description**:
+
+1. Enter the asset's **Manufacturer**, **Model** and, optionally, its **Firmware / revision**, and press **Generate**. A [GitHub Copilot SDK](https://github.com/github/copilot-sdk) agent writes the Thing Description from what it knows of the asset's user or communication manual, following the [LLM prompt](#option-b-generate-the-thing-description-from-the-user-manual-using-an-llm) below. It works only through tools: one returns an example Thing Description of the driver's binding (embedded from `Samples/`), and one checks each submitted Thing Description and returns its problems until it is accepted. The check sets the asset's `name`, `id` and `base`, makes a Thing Model a Thing Description, removes projection terms (map the asset on the [Projections](#projections-projections) page afterwards), rejects `{{placeholders}}` and requires at least one property (for LoRaWAN, an event) with a form that the protocol driver accepts. When the agent does not know the asset, it says so instead of guessing. **Stop** cancels the agent, which gives up after five minutes.
+2. Review the generated Thing Description, edit the JSON as needed and press **Create asset**. The dialog shows the agent's summary and the model it ran on. The Thing Description is checked with the driver again, then onboarded and saved to `settings/<name>.jsonld` like an [imported WoT file](#wot-files-wot). **Back** returns to the make and model.
+
+Generating needs the [GitHub Copilot settings](#configuring-github-copilot-for-suggest-projection); without them, the dialog says what is missing and links to the [Settings](#settings-settings) page. An LLM can be wrong: check the generated addresses, data types, byte and word order and scaling factors against the manual before creating the asset, and test-read the asset afterwards. For KNX the group addresses come from the ETS project, and for a Mitsubishi PLC the data depends on its program, so the agent only describes the documented device data there. Over OPC UA, a client creates such an asset with `CreateAsset` and a Thing Description upload instead.
 
 ![UA Edge Translator — Connected Devices page](docs/screenshots/diagnostics-devices.png)
 
 ### Protocol Drivers (`/drivers`)
 
-The loaded southbound protocol drivers — one row per registered driver, showing its URI scheme, WoT binding URI, owning assembly and version. Drivers are discovered as DLLs from the `drivers/` folder at startup.
+The loaded southbound protocol drivers — one row per registered driver, showing its URI scheme, WoT binding URI, owning assembly and version (including the build number). Drivers are discovered as DLLs from the `drivers/` folder at startup.
 
 ![UA Edge Translator — Protocol Drivers page](docs/screenshots/diagnostics-protocol-drivers.png)
 
 ### WoT Files (`/wot`)
 
-The loaded Thing Descriptions. The left pane lists every `*.jsonld` file in `settings/`; selecting one shows its parsed summary (name, description, base URI, property and action counts, size and last-modified time) and the document itself in either a collapsible **Tree** view — the `properties`, `actions` and `events` maps are expanded one level by default so each affordance is visible, while everything else starts collapsed — or a **Raw** JSON-LD view. An **Import WoT File** button in the page header opens a file picker and onboards the chosen Thing Description into the running server: it is parsed, its asset and address-space nodes are created, and the file is saved to `settings/` so it persists across restarts and appears in the list. The selected file also has a **Delete** button that unloads its asset — removing the OPC UA nodes, disconnecting the southbound driver and pruning its mapped tags — and deletes the `*.jsonld` file from `settings/`. Both actions reuse the same onboarding/teardown code paths as the OPC UA control interface, and the list refreshes automatically.
+The loaded Thing Descriptions. The left pane lists every `*.jsonld` file in `settings/`; selecting one shows its parsed summary (name, description, base URI, property and action counts, size and last-modified time) and the document itself in either a collapsible **Tree** view — the `properties`, `actions` and `events` maps are expanded one level by default so each affordance is visible, while everything else starts collapsed — or a **Raw** JSON-LD view. An **Import WoT File** button in the page header opens a file picker and onboards the chosen Thing Description into the running server: it is parsed, its asset and address-space nodes are created, and the file is saved to `settings/` so it persists across restarts and appears in the list. The file picker also accepts **Thing Models** (`tm:ThingModel`, for example the `*.tm.jsonld` files produced by [UA-WoTGenerator](#generating-wot-thing-descriptions-from-plc-engineering-tools) or an [LLM](#option-b-generate-the-thing-description-from-the-user-manual-using-an-llm)), and Thing Descriptions that still contain `{{placeholders}}`. These cannot be onboarded as they are, so a **Create Thing Description** dialog opens instead. It lists every placeholder found in the document with an input for its value, and asks for the Thing Description **Name**, which names the asset, its `settings/<name>.jsonld` file and its OPC UA namespace (letters, digits, `.`, `_` and `-`). The name is prefilled when the document already has one without placeholders. **Create & Import** substitutes the values, removes the `tm:ThingModel` marker, sets the name, and imports the resulting Thing Description like any other file. **Cancel** imports nothing. An **Onboard All** button onboards every file in `settings/` whose asset is not loaded yet; files whose asset (identified by the Thing Description `name`) is already onboarded are skipped, and a summary reports how many were onboarded, skipped and failed. The selected file also has a **Delete** button that offboards its asset, if loaded — removing the OPC UA nodes, disconnecting the southbound driver and pruning its mapped tags — and deletes the `*.jsonld` file from `settings/`. This is the only place the dashboard deletes Thing Description files. Both actions reuse the same onboarding/teardown code paths as the OPC UA control interface, and the list refreshes automatically.
 
 ![UA Edge Translator — WoT Files page](docs/screenshots/diagnostics-wot-files.png)
+
+### Projections (`/projections`)
+
+The [UA WoT Mapper](#ua-wot-mapper) built into the dashboard: it maps the properties of a Thing Model or Thing Description onto OPC UA types by drag and drop, writing the `uav:mapToNodeId`, `uav:mapToType` and `uav:mapByFieldPath` projection terms, and applies the result to the running server. Unlike the standalone tool, it starts no OPC UA server of its own; it maps onto the types of the running translator.
+
+* **Left pane - WoT properties.** Choose a Thing Description from `settings/` in the **WoT file** dropdown, or open a Thing Model or Thing Description with **Open File**. Each property shows its target `NodeId`, which defaults to `s=<property name>` and can be edited inline by clicking it (**Enter** applies, **Escape** discards), and, once mapped, the OPC UA type and field path. **Remove mapping** removes a projection again. A Thing Model has a **Create Thing Description...** button that fills in its `{{placeholders}}`, removes the `tm:ThingModel` marker and sets the Thing Description `name`.
+* **Right pane - OPC UA types.** The server's `Types` folder, core types and every loaded companion model included, with the **Namespace** dropdown highlighting the types of one namespace. More companion models can be loaded into the running server: by namespace URI with **Load**, from the `nodesets/` folder or the [UA Cloud Library](https://uacloudlibrary.opcfoundation.org/) (when `UACLURL`, `UACLUsername` and `UACLPassword` are set), with their required models, or by uploading `NodeSet2` files with **Upload NodeSet2**. Several files can be selected at once, typically a companion model together with the nodesets it requires: all of them are stored in `nodesets/` before any is loaded, then they are loaded in dependency order (required models first), whatever order they were selected in. A required model that was not selected is looked up in `nodesets/` and the UA Cloud Library, and one that cannot be found is reported. While the [WoT Connectivity registry](#wot-connectivity-11-registry-preview) is enabled, they are loaded the way its projections load them; otherwise they are loaded the way onboarding a Thing Description loads the namespaces of its `@context`.
+* **Mapping.** Drag a DataType, an ObjectType or a Variable (which maps onto its DataType) onto a property, or select it in the tree and press **Map selected type** on the property. Structures are mapped through one of their fields and ObjectTypes through one of their variables, picked in a dialog that preselects the one named like the property. Each companion namespace a mapping uses is declared in the document's `@context`.
+* **Suggest projection.** Proposes mappings for every unmapped property. It classifies the asset from the document's title, description, `@type`, protocol and property names (for example an energy meter, a pump or a drive), then matches each property against the fields and variables of the loaded companion-model types by name (with synonyms, abbreviations and phase names such as `L1`/`L2`/`L3` -> `A`/`B`/`C` or `L1-L2` -> `A_b`), unit and data-type compatibility. Properties that land on fields of the same structure, for example `CurrentL1`..`CurrentL3` on the three fields of a phase structure, share one target `NodeId` (`s=Current`). If too few properties fit the loaded types, it ranks the companion models available in `nodesets/` and the UA Cloud Library for the asset, previews the best candidates, and loads the one that maps the most properties (up to two models) with its required models before mapping again. Suggested properties show a **Suggested NN%** badge whose tooltip gives the reason. Review the suggestions, change or remove any of them, and press **Save & Apply**; nothing is saved until then. When the [GitHub Copilot settings](#configuring-github-copilot-for-suggest-projection) are configured, a [GitHub Copilot SDK](https://github.com/github/copilot-sdk) agent does the work with tools that describe the Thing, search the loaded types and the companion models, preview and load a model, and propose a mapping (proposals with incompatible data types are rejected). The heuristic then maps any properties the agent left, and it runs on its own when the agent is not configured or fails.
+* **Save & Apply.** Saves the Thing Description to `settings/<name>.jsonld` and onboards its asset with the projections, replacing the asset and file it was opened from, through the same code paths as the [WoT Files](#wot-files-wot) page. When the registry is enabled, the file is also imported into it. **Download** saves the mapped document locally instead.
+
+#### How Suggest projection works
+
+The suggester (the `ProjectionSuggestions` library, shared with the [UA WoT Mapper](#ua-wot-mapper)) has two layers: a deterministic heuristic that always works, and an optional GitHub Copilot agent that uses the same building blocks. The heuristic always maps whatever the agent leaves unmapped.
+
+1. **Profiling the document.** The title, description, `@type`, `base` protocol and property names, titles and units are split into tokens.
+   * Synonyms and abbreviations are normalized: `temp` -> `temperature`, `SN` -> `serial`, `FAULT` -> `error`, `Scrap`/`Reject` -> `defective`, `Parts` -> `count`.
+   * Phase names are normalized: `L1`/`Ph1`/`PhaseA` -> phase 1, and `L1-L2` -> phases 1-2.
+   * Units add their quantity, for example `V` adds voltage.
+   * ISA-5.1 instrument tags add their measured variable: `FT101`, `PIC-201` or `LT_301A` read as a flow, pressure or level instrument.
+   * The asset is then classified into a category, such as an energy meter, pump, drive, robot, machine tool, packaging machine, food and beverage production line or chemical, oil or gas process plant. Header tokens count more than property names, which include the machine names of their tag prefixes (`Packer.mGoodParts`), so a line of mixers, ovens and packers whose machines also meter their energy is a production line rather than an energy meter. Packaging machines and food and beverage lines point to [PackML](http://opcfoundation.org/UA/PackML/) and the [Weihenstephan Standards](http://opcfoundation.org/UA/Weihenstephan/); chemical, oil and gas process plants (reactors, tanks, separators, wellheads, transmitters, ISA-tagged instruments) point to [PA-DIM](http://opcfoundation.org/UA/PADIM/) by default.
+2. **Matching properties to types.** Every unmapped property is scored against every field of each loaded structure DataType and every variable of each loaded ObjectType.
+   * An identical name scores 1.0. Otherwise the score combines the token overlap with how much of the field name the shared tokens explain.
+   * Related words count for most of a shared one: a PLC's `FAULT_Code` matches the Weihenstephan `WSAlarmCode` (the `WS` prefix is ignored), and a `Recipe_ID` matches PackML's `ProductID`. A match that rests only on an identifier word such as `ID`, `Name` or `Number` counts less.
+   * The score is then weighted by data-type compatibility (a WoT `number` on a `Float` scores high, a `boolean` on a `String` low).
+   * It gets a small bonus when the type name and model match the document's tokens, and a small penalty for abstract types.
+   * Types that serve several properties are preferred, so one asset maps onto one model.
+   * A property is only suggested when its best match scores at least 0.5.
+3. **Grouping into shared NodeIds.** Properties that map onto different fields of the same type, and whose names differ only by those fields, share one target `NodeId`. For example, `CurrentL1`..`CurrentL3` become `s=Current` with field paths `A`, `B` and `C`, so they form one structured value. NodeIds you edited by hand are kept.
+4. **Loading companion models.** If less than 60% of the unmapped properties are covered, the engine looks for more models, up to two:
+   * It searches the UA Cloud Library (`/infomodel/find`) for the document's title and description words and the model hints of its category (for example `pnem`, `energy`, `packml`, `padim`). The search matches the models' titles, descriptions, namespace URIs and keywords, and returns them, so a model whose namespace URI says little about it can still be found.
+   * It ranks the companion models available in `nodesets/` and the UA Cloud Library against the asset's tokens and category: by the words of their namespace URI and, for the models the search found, of their title and keywords (and, counting less, their description). If the search fails, the namespace URIs alone are ranked.
+   * It downloads the five best and parses their NodeSet2 files offline, without loading anything into the server.
+   * It loads the model that adds the most matching score (with its required models), then matches again. The models it previewed stay candidates, so the runner-up (for example Weihenstephan next to PackML) can be loaded second without downloading it again.
+   * Notes on the page explain when no model is available, fits, or can be loaded.
+5. **The GitHub Copilot agent (optional).** When `COPILOT_GITHUB_TOKEN` is set and the Copilot CLI is installed, a [GitHub Copilot SDK](https://github.com/github/copilot-sdk) agent does the work instead. It can only use tools to:
+   * describe the Thing;
+   * search the loaded types and the available companion models (through the UA Cloud Library search; a `type:` keyword such as `type:PumpType` finds the models that define a type of that name);
+   * preview and load a model (at most three per run);
+   * see the heuristic's suggestions;
+   * propose mappings, which are validated, with incompatible data types rejected.
+
+   The agent's proposals are grouped like the heuristic's. If the agent isn't configured, fails or proposes nothing, the heuristic runs alone and a note says why.
+6. **Review.** The suggestions are written into the document as `uav:mapToType`, `uav:mapByFieldPath` and `uav:mapToNodeId`. Each one shows a **Suggested NN%** badge with its reason, and the type tree highlights any newly loaded model. Nothing is saved until **Save & Apply**, and any suggestion can be changed or removed before then.
+
+Matching works on names, so properties with cryptic names such as `R40001` are only suggested when their title or description says what they measure.
+
+#### Configuring GitHub Copilot for Suggest projection
+
+The GitHub Copilot agent is optional. It needs a GitHub account with GitHub Copilot access, a token for that account and the GitHub Copilot CLI. Until all of them are in place, **Suggest projection** uses the heuristic alone, and a note on the page says what is missing.
+
+1. **Get a token.** Use one of:
+   * a fine-grained personal access token with the **Copilot Requests** permission;
+   * the token of a signed-in [GitHub CLI](https://cli.github.com/): run `gh auth login`, then `gh auth token`.
+
+   Classic personal access tokens (`ghp_...`) are not supported by the Copilot CLI.
+2. **Install the GitHub Copilot CLI.**
+   * **Container image:** nothing to do. The image ships the CLI as `/usr/local/bin/copilot` (amd64 and arm64), and the agent finds it on the `PATH`.
+   * **Host (running from Visual Studio or `dotnet run`):** install it with `npm install -g @github/copilot`. On Linux and macOS, the `copilot` command npm adds to the `PATH` is found automatically. On Windows, npm only adds `copilot.cmd`/`copilot.ps1` wrappers to the `PATH`, but UA Edge Translator looks for `copilot.exe`. Set `COPILOT_CLI_PATH` to the native executable inside the package: `%APPDATA%\npm\node_modules\@github\copilot\node_modules\@github\copilot-win32-x64\copilot.exe` (`copilot-win32-arm64` on Arm64). Write the path out in full, because `%APPDATA%` is not expanded.
+3. **Configure UA Edge Translator.** Set `COPILOT_GITHUB_TOKEN`, and optionally `COPILOT_CLI_PATH` and `COPILOT_MODEL` (see [Optional Environment Variables](#optional-environment-variables)), in one of these ways:
+   * **Dashboard:** on the [Settings](#settings-settings) page, edit the variables in the **GitHub Copilot** group. They are saved to `settings/translator-settings.json` and take effect on the next **Suggest projection**, without a restart.
+   * **Visual Studio:** add them to the `environmentVariables` of the launch profile in `UAServer/Properties/launchSettings.json`. Keep the token out of Git with `git update-index --skip-worktree UAServer/Properties/launchSettings.json` (see [CONTRIBUTING.md](CONTRIBUTING.md)).
+   * **Docker:** add `-e COPILOT_GITHUB_TOKEN="REPLACE_ME"` to the `docker run` command in [Running UA Edge Translator from a Docker environment](#running-ua-edge-translator-from-a-docker-environment).
+   * **Kubernetes (Helm):** add the token to the credentials `Secret` and wire it as an environment variable with `credentials.extraKeys`:
+
+     ```
+     kubectl -n ua-edgetranslator create secret generic ua-edgetranslator-credentials \
+         --from-literal=OPCUA_USERNAME='<username>' \
+         --from-literal=OPCUA_PASSWORD='<password>' \
+         --from-literal=COPILOT_GITHUB_TOKEN='<token>'
+
+     helm install ua-edgetranslator \
+         oci://ghcr.io/opcfoundation/charts/ua-edgetranslator \
+         --namespace ua-edgetranslator \
+         --set credentials.existingSecret=ua-edgetranslator-credentials \
+         --set credentials.extraKeys.COPILOT_GITHUB_TOKEN=""
+     ```
+4. **Check it.** Open the [Projections](#projections-projections) page and press **Suggest projection** on a document with unmapped properties. When the agent ran, the summary names the model it ran on, e.g. `GitHub Copilot (claude-sonnet-5.5) suggested projections for ...`, and the notes contain a line starting with `Copilot:`. Otherwise the first note explains why the heuristic was used, for example that `COPILOT_GITHUB_TOKEN` is not set or that the Copilot CLI was not found. To check the model without running the agent, press **Check** next to `COPILOT_MODEL` on the [Settings](#settings-settings) page: it sends a one-word prompt to GitHub Copilot and shows the model that answered it. The row then shows `In use:` with that model, and after each agent run the model the agent ran on. `COPILOT_MODEL` is only a request: the model is read from the Copilot runtime's usage reports, because when it is unset the Copilot CLI picks its default model only on the first call. The model is also logged (`The GitHub Copilot agent ran on model ...`).
+
+When the agent runs, the Thing's title, description, property names and units, and the names of the loaded OPC UA types, are sent to the GitHub Copilot service. The same configuration also lets the [Connected Devices](#connected-devices-devices) page generate Thing Descriptions; that agent is sent the asset's name, endpoint, manufacturer, model and revision and the example Thing Description of its binding. UA Edge Translator then needs outbound HTTPS access to GitHub. The token is a secret: protect the `settings` volume and the launch profile accordingly.
+
+The Dockerfile downloads the CLI from the public npm registry and verifies it against a pinned SHA-512 checksum. To build behind a firewall, point it at an npm mirror with `--build-arg NPM_REGISTRY=<mirror URL>`. For the Visual Studio **Docker** launch profile, add `<DockerfileBuildArguments>--build-arg NPM_REGISTRY=<mirror URL></DockerfileBuildArguments>` to a `PropertyGroup` in the git-ignored `UAServer/UAEdgeTranslator.csproj.user`. To update the CLI, change `COPILOT_CLI_VERSION` and both `COPILOT_CLI_SHA512_*` build arguments in [UAServer/Dockerfile](UAServer/Dockerfile) and [UA-WoTMapper/Dockerfile](UA-WoTMapper/Dockerfile), which installs the same CLI for the mapper's **Suggest projection**.
 
 ### Certificates (`/certificates`)
 
 The OPC UA application certificate(s) and trust lists: per-certificate details (subject, issuer, validity period, signature algorithm, key size, serial number and thumbprint) plus the trusted-peer, issuer and rejected stores with their counts and on-disk paths. A banner appears while in provisioning mode. Each rejected certificate has a **Trust** button that moves it from `pki/rejected/certs` to `pki/trusted/certs`, so an untrusted client can be trusted from the dashboard without touching the filesystem; the running server honours the change on the next connection attempt. Conversely, each trusted-peer certificate has a **Delete** button that removes it from `pki/trusted/certs`, revoking that client's trust directly from the dashboard — the change is likewise picked up on the next connection attempt.
 
 ![UA Edge Translator — Certificates page](docs/screenshots/diagnostics-certificates.png)
+
+### Settings (`/settings`)
+
+Every environment variable of UA Edge Translator itself, grouped by area, with its description, its effective value and where that value comes from (**Environment**, **Saved** or **Not set**). Variables read by protocol drivers are not listed, as the drivers are independent of the translator. Secrets such as passwords and keys are never shown. **Edit** saves a new value to `settings/translator-settings.json`; a saved value **takes precedence over the environment variable**, also across restarts, because it is applied to the process environment at startup before anything reads it. Saving an empty value stores the setting as unset, overriding an environment value (not allowed for `OPCUA_USERNAME`, `OPCUA_PASSWORD` and `APP_NAME`). **Reset** removes the saved value and returns to the environment value. Settings that are read on use (for example `IGNORE_PROVISIONING_MODE` or `LICENSE_KEY`) take effect immediately; settings marked **Restart** are only read at startup, and a banner lists those changed since startup. Because the file can hold secrets, it is created readable by the owner only on Linux; protect the `settings` volume accordingly.
 
 ## How to build your own Protocol Driver
 
@@ -387,16 +638,158 @@ In this branch you will find a variable "IPAddress" that was defined in the "Sim
 
 For more details on the Web of Things file format and description see https://www.w3.org/TR/wot-thing-description-2.0/
 
-To build your own protocol driver, create a new .NET10 Class Library project and add a project reference to the UA-EdgeTranslator, making sure that only the protocol driver DLL is published:
+To build your own protocol driver, create a new .NET 11 Class Library project and add a project reference to the UA-EdgeTranslator, making sure that only the protocol driver DLL is published:
 ```
 <ItemGroup>
   <ProjectReference Include="..\..\UAServer\UaEdgeTranslator.csproj">
-    <Private>true</Private>
-      <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
+    <Private>false</Private>
+    <ExcludeAssets>runtime</ExcludeAssets>
   </ProjectReference>
 </ItemGroup>
 ```
 Then implement the IProtocolDriver and IAsset interface and publish your project into the `..\..\UAServer\drivers\<yourdrivername>` folder and restart UA Edge Translator to load your new protocol driver.
+
+If your protocol cannot list the data points of an asset, throw `NotImplementedException` from `BrowseAndGenerateTDAsync` (with a message saying why) instead of returning an empty Thing Description. `CreateAssetForEndpoint` then returns `BadNotImplemented` and creates no asset, and the dashboard offers to [generate the Thing Description](#connected-devices-devices) with GitHub Copilot. Add a sample Thing Description of your binding to `Samples/` and embed it in `UAServer/UAEdgeTranslator.csproj` as `BindingExamples.<scheme>.td.jsonld`, so the agent follows your binding's forms.
+
+### Optional asset and driver interfaces
+
+`IProtocolDriver` and `IAsset` are all a driver needs. To unlock more host features, a driver can also implement the optional interfaces in `Opc.Ua.Edge.Translator.Interfaces`. The host detects them with a type check at runtime, so drivers that do not implement them keep working unchanged.
+
+| Interface | Implemented on | What UA Edge Translator does with it | In-tree implementers |
+| --- | --- | --- | --- |
+| `IBatchAsset` | asset | Reads all tags of an asset that are due in the same poll cycle with one call, and hands all writes to one asset from one OPC UA Write request over in one call | Beckhoff, Siemens, Rockwell, Mitsubishi, Modbus TCP, Modbus RTU, KNX |
+| `IEventingAsset` | asset | Adds an `Alarms` event notifier under the asset and raises the driver's alarms as OPC UA events | BACnet, OPC AE |
+| `IConditionAsset` | asset | Like `IEventingAsset`, and also maps the OPC UA Acknowledge, Enable/Disable and ConditionRefresh methods onto the driver | BACnet, OPC AE |
+| `IHistoricalAsset` | asset | Serves OPC UA HistoryRead and HistoryUpdate for the asset's variables | PI, OPC HDA |
+| `IProtocolDriverSchemeAliases` | driver | Also routes Thing Descriptions that use legacy URI schemes to the driver | OPC DA, OPC AE |
+| `IProtocolDriver.RegisterStructureTypes` (default interface method) | driver | Lets the driver register structured OPC UA DataTypes before the asset's variables are created | Beckhoff, Rockwell, Mitsubishi, OPC DA, OPC AE, OPC HDA |
+
+#### IBatchAsset
+
+```csharp
+Task<IReadOnlyList<AssetTagResult>> ReadManyAsync(IReadOnlyList<AssetTag> tags, CancellationToken cancellationToken = default);
+Task<IReadOnlyList<AssetTagResult>> WriteManyAsync(IReadOnlyList<AssetTag> tags, IReadOnlyList<object> values, CancellationToken cancellationToken = default);
+```
+
+Implement this when the protocol can read or write several items in one request, e.g. ADS sum commands, S7 multi-variable reads, CIP Multiple Service Packets, MC multiple-block commands or coalesced Modbus register ranges.
+
+* The poll loop calls `ReadManyAsync` whenever more than one tag of the asset is due in the same cycle. A single due tag still goes through `ReadAsync`.
+* The OPC UA Write service calls `WriteManyAsync` when one Write request contains more than one value for the asset. A single write still goes through `WriteAsync`.
+* Return exactly one `AssetTagResult` per tag, in the order of `tags`. Use `AssetTagResult.Success(value)` (`Success()` for writes) or `AssetTagResult.Failure(exception)`. A failed tag only gets a bad status on its own variable.
+* Throw only when the whole request failed, e.g. the connection dropped. The host then marks all tags of the batch bad and reconnects the asset, exactly as for a failing `ReadAsync`.
+* The driver is responsible for splitting a batch into protocol-sized chunks (PDU size, item limits) and may fall back to single requests for items that do not fit.
+
+#### IEventingAsset
+
+```csharp
+event EventHandler<AlarmEvent> AlarmReceived;
+void StartEventSubscription();
+void RefreshEventSubscription();
+void StopEventSubscription();
+```
+
+Implement this when the device pushes alarms or events.
+
+* When the asset is created, UA Edge Translator adds an `Alarms` object with the `EventNotifier` attribute under the asset, subscribes to `AlarmReceived` and calls `StartEventSubscription()`. It calls `StartEventSubscription()` again after a reconnect, and `StopEventSubscription()` when the asset is deleted.
+* Each `AlarmEvent` is reported as an OPC UA event (or as an alarm condition, see `IConditionAsset`) with the `Alarms` object as its source. Events go through a bounded queue of 512 entries, so raising `AlarmReceived` never blocks the driver. When the queue is full, new events are dropped.
+* `RefreshEventSubscription()` is for drivers that need to re-arm a device subscription. The host does not call it itself.
+
+#### IConditionAsset
+
+```csharp
+Task<uint> AcknowledgeAsync(byte[] eventId, string comment, string acknowledgerId, CancellationToken cancellationToken = default);
+Task<uint> SetConditionEnabledAsync(string source, string conditionName, bool enable, CancellationToken cancellationToken = default);
+Task<IReadOnlyList<AlarmEvent>> RefreshConditionsAsync(CancellationToken cancellationToken = default);
+```
+
+`IConditionAsset` extends `IEventingAsset` for devices that keep a condition state.
+
+* The OPC UA Acknowledge, Enable and Disable methods of a condition are forwarded to `AcknowledgeAsync` and `SetConditionEnabledAsync`. Return an OPC UA status code (`StatusCodes.Good` on success); it is passed back to the client.
+* An OPC UA ConditionRefresh calls `RefreshConditionsAsync`. Return the current state of the device's conditions; the host reports them between the RefreshStart and RefreshEnd events.
+
+#### IHistoricalAsset
+
+```csharp
+Task<AssetHistoryCapabilities> GetHistoryCapabilitiesAsync(AssetTag tag, CancellationToken cancellationToken = default);
+Task<AssetHistoryReadResult<AssetValue>> ReadRawAsync(AssetTag tag, DateTime? startTime, DateTime? endTime, uint maxValues, bool returnBounds, CancellationToken cancellationToken = default);
+Task<AssetHistoryReadResult<AssetModifiedValue>> ReadModifiedAsync(AssetTag tag, DateTime? startTime, DateTime? endTime, uint maxValues, CancellationToken cancellationToken = default);
+Task<AssetHistoryReadResult<AssetValue>> ReadProcessedAsync(AssetTag tag, DateTime startTime, DateTime endTime, TimeSpan processingInterval, string aggregate, CancellationToken cancellationToken = default);
+Task<AssetHistoryReadResult<AssetValue>> ReadAtTimeAsync(AssetTag tag, IReadOnlyList<DateTime> timestamps, CancellationToken cancellationToken = default);
+Task<IReadOnlyList<uint>> UpdateAsync(AssetTag tag, AssetHistoryUpdateType updateType, IReadOnlyList<AssetValue> values, CancellationToken cancellationToken = default);
+Task<uint> DeleteRawAsync(AssetTag tag, DateTime? startTime, DateTime? endTime, CancellationToken cancellationToken = default);
+Task<IReadOnlyList<uint>> DeleteAtTimeAsync(AssetTag tag, IReadOnlyList<DateTime> timestamps, CancellationToken cancellationToken = default);
+```
+
+Implement this when the device or system stores history (a historian, an HDA server).
+
+* `GetHistoryCapabilitiesAsync` is called once per variable. Return `null` if the tag has no history. Otherwise the variable gets the HistoryRead access level, HistoryWrite as well if `SupportsUpdates` is set, and `Historizing` is set.
+* HistoryRead (raw, modified, processed and at-time) and HistoryUpdate (insert, replace, insert-replace and delete) are mapped onto the methods above. `aggregate` is the browse name of the OPC UA aggregate, e.g. `Average`.
+* All times are UTC. A `null` start or end time is unspecified. A start time later than the end time means the values are returned in reverse order.
+* `UpdateAsync` and `DeleteAtTimeAsync` return one OPC UA status code per value or timestamp.
+
+#### Driver-level extensions
+
+* `IProtocolDriverSchemeAliases.SchemeAliases` lists further URI schemes (e.g. older spellings) that the driver also accepts besides `IProtocolDriver.Scheme`.
+* `IProtocolDriver.RegisterStructureTypes(ThingDescription td, UANodeManager nodeManager)` has an empty default implementation. Override it to register structured DataTypes (for example PLC structures or UDTs) with the node manager. It is called when the Thing Description is loaded, in the Thing Description's own namespace and before its variables are created, so the variables can use those DataTypes.
+
+#### Concurrency
+
+The host can call an asset from the poll loop, the OPC UA Write and Call services and the reconnect logic at the same time, so every `IAsset` (and optional interface) implementation must be safe for concurrent use. `IsConnected` and `GetRemoteEndpoint()` must not perform I/O.
+
+### Asynchronous driver interfaces (breaking change)
+
+`IAsset` and `IProtocolDriver` are asynchronous. This removes the sync-over-async blocking
+(`.GetAwaiter().GetResult()` / `.Result`) that drivers previously needed when their transport was
+async, and deliberately mirrors `IWotAssetProvider` in the OPC Foundation's
+[`Opc.Ua.WotCon.Server`](https://github.com/OPCFoundation/UA-.NETStandard/tree/master/src/Opc.Ua.WotCon.Server)
+library so that a future migration to it is an adapter rather than a rewrite.
+
+If you maintain an out-of-tree driver, update it as follows:
+
+| Old (synchronous) | New (asynchronous) |
+| --- | --- |
+| `void Connect(string ipAddress, int port)` | `Task ConnectAsync(string ipAddress, int port, CancellationToken)` |
+| `void Disconnect()` | `Task DisconnectAsync(CancellationToken)` |
+| `object Read(AssetTag tag)` | `Task<object> ReadAsync(AssetTag tag, CancellationToken)` |
+| `void Write(AssetTag tag, object value)` | `Task WriteAsync(AssetTag tag, object value, CancellationToken)` |
+| `string ExecuteAction(MethodState, IList<object>, ref IList<object> outputArgs)` | `Task<AssetActionResult> ExecuteActionAsync(MethodState, IList<object>, CancellationToken)` |
+| `IAsset CreateAndConnectAsset(ThingDescription td, out byte unitId)` | `Task<AssetConnection> CreateAndConnectAssetAsync(ThingDescription td, CancellationToken)` |
+| `IEnumerable<string> Discover()` | `Task<IReadOnlyList<string>> DiscoverAsync(CancellationToken)` |
+| `ThingDescription BrowseAndGenerateTD(string assetName, string assetEndpoint)` | `Task<ThingDescription> BrowseAndGenerateTDAsync(string assetName, string assetEndpoint, CancellationToken)` |
+
+Notes:
+
+* `IAsset` now also derives from `IAsyncDisposable`, so implement `DisposeAsync()` to release the
+  southbound connection.
+* `IsConnected` and `GetRemoteEndpoint()` stay synchronous: they are pure in-memory state
+  accessors and must never perform I/O.
+* `ref`/`out` parameters are not allowed on async methods. Action outputs are returned in
+  `AssetActionResult.Outputs` and the protocol unit id in `AssetConnection.UnitId`.
+* Drivers whose transport is genuinely synchronous can simply wrap their existing code, e.g.
+  `return Task.FromResult(value);` / `return Task.CompletedTask;`.
+
+### Publishing the protocol drivers locally
+
+When running UA Edge Translator from Visual Studio (natively or via the Docker launch profile), the drivers are loaded from `UAServer\drivers\<name>`. The Docker launch profile mounts the `UAServer` folder as `/app`, so the same folder is used inside the container. Each driver project has a `Properties\PublishProfiles\FolderProfile.pubxml` that publishes into that folder.
+
+To republish every driver in one go, run the script in the repo root from PowerShell:
+
+```powershell
+.\publish-drivers.ps1
+```
+
+If script execution is blocked by policy, use `powershell -ExecutionPolicy Bypass -File .\publish-drivers.ps1`.
+
+The script:
+
+* finds every driver with a `FolderProfile.pubxml` (the test-only Mock driver has none and is skipped);
+* runs `dotnet publish <driver>.csproj -c Debug -p:PublishProfile=FolderProfile` for each one, adding `-f net11.0` for the multi-targeted Matter driver. Both are passed explicitly because `dotnet publish` does not honor `Configuration` and `TargetFramework` from the publish profile;
+* verifies that the deployed driver DLL in `UAServer\drivers\<name>` is identical (SHA-256) to the `bin\Debug\<tfm>` build output;
+* prints one `OK`/`FAIL` line per driver, writes the full build output to `publish-logs\<driver>.log`, and exits with code 1 if any driver failed.
+
+Stop any running UA Edge Translator instance (including the Docker debug container, e.g. `docker stop UAEdgeTranslator`) first, so the driver DLLs are not locked.
+
+Republish the drivers whenever the OPC UA SDK version in `Directory.Packages.props` changes. Drivers built against a different SDK version than the server fail to load with `Could not load file or assembly 'Opc.Ua.Types, Version=...'`, and assets for those protocols then report `No driver installed for base URI`.
 
 ## Protocol driver allow-list (trust manifest)
 
@@ -495,14 +888,15 @@ Protocol driver allow-list /app/drivers/drivers.allowlist.json not found; loadin
 
 ## Generating WoT Thing Descriptions from PLC Engineering Tools
 
-The `UA-WoTGenerator` tool in this repository converts data exported from common PLC engineering tools into WoT Thing Model files (`*.tm.jsonld`) that UA Edge Translator can consume after the placeholders (e.g. `{{address}}`, `{{port}}`, `{{name}}`) have been filled in.
+The `UA-WoTGenerator` tool in this repository converts data exported from common PLC engineering tools into WoT Thing Model files (`*.tm.jsonld`) that UA Edge Translator can consume after the placeholders (e.g. `{{address}}`, `{{port}}`, `{{name}}`) have been filled in. The dashboard's [WoT Files](#wot-files-wot) page does this for you: import the Thing Model there and enter the placeholder values in its **Create Thing Description** dialog.
 
 It currently supports input from:
 
 | Vendor / Source | Input file | Produced binding |
 |---|---|---|
-| Beckhoff TwinCAT | `*.tmc` (TwinCAT Module Class) | ADS / `GenericForm` |
+| Beckhoff TwinCAT | `*.tmc` (TwinCAT Module Class) | ADS / `AdsForm` |
 | Rockwell Studio 5000 / RSLogix 5000 | `*.csv` (tag / UDT export) | EtherNet/IP (`EIPForm`) |
+| Mitsubishi GX Works3 | `*.csv`, `*.txt` (global label export) | MC protocol (`McForm`) |
 | Generic Modbus point list (Azure IoT format) | `*.csv` | Modbus TCP (`ModbusForm`) |
 | Siemens TIA Portal V15.1..V21 | `*.ap15_1`, `*.ap16` .. `*.ap21` (project file) | S7Comm (`S7Form`) |
 | OPC UA | `*.NodeSet2.xml` | OPC UA (`GenericForm`) |
@@ -513,7 +907,7 @@ The tool scans its **current working directory**, processes every recognised fil
 
 ### Building the UA-WoTGenerator Tool
 
-`UA-WoTGenerator` multi-targets `net48` (.NET Framework 4.8) and `net10.0`, x64 only. The `net48` build is what loads the Siemens TIA Openness API (Openness is x64-only and ships as .NET Framework assemblies); the `net10.0` build is used by the other importers (AutomationML, Beckhoff TMC, Rockwell CSV, Modbus CSV, OPC UA NodeSet2, AAS).
+`UA-WoTGenerator` multi-targets `net48` (.NET Framework 4.8) and `net11.0`, x64 only. The `net48` build is what loads the Siemens TIA Openness API (Openness is x64-only and ships as .NET Framework assemblies); the `net11.0` build is used by the other importers (AutomationML, Beckhoff TMC, Rockwell CSV, Mitsubishi GX Works3 labels, Modbus CSV, OPC UA NodeSet2, AAS).
 
 ```powershell
 cd UA-EdgeTranslator
@@ -527,7 +921,7 @@ cd <folder containing your engineering exports>
 & "<repo>\UA-WoTGenerator\bin\x64\Release\net48\UA-WoTGenerator.exe"
 ```
 
-> Use the `net48` output for Siemens TIA projects (Openness requires .NET Framework). Use `net10.0` for the other importers if you prefer a modern runtime.
+> Use the `net48` output for Siemens TIA projects (Openness requires .NET Framework). Use `net11.0` for the other importers if you prefer a modern runtime.
 
 Each generated `*.td.jsonld` can then be uploaded to UA Edge Translator via the OPC UA File API exposed under the asset node, or copied into `/app/settings` for it to be picked up at start‑up (after replacing the `{{...}}` placeholders with the real values for your asset).
 
@@ -537,7 +931,7 @@ Each generated `*.td.jsonld` can then be uploaded to UA Edge Translator via the 
 2. In the Solution Explorer, expand the PLC project node.
 3. Right‑click the PLC project → **Properties** → **TMC File** (or **Build → TwinCAT Build → Build TMC File**) — the `*.tmc` is regenerated on every PLC build and lives next to the `*.tsproj` or under `<project>\_Boot\TwinCAT RT (x64)\Plc\`.
 4. Copy that `*.tmc` next to `UA-WoTGenerator.exe` and run the tool.
-5. The tool emits `<plcName>.tm.jsonld` with one Property per published symbol (those exposed in the ADS data area).
+5. The tool emits `<plcName>.tm.jsonld` with one Property per published symbol (those exposed in the ADS data area), following the W3C WoT ADS binding described in [Beckhoff ADS and Mitsubishi MC Protocol addressing](#beckhoff-ads-and-mitsubishi-mc-protocol-addressing), with the `base` placeholders `{{address}}` (the IPv4 address of the PLC), `{{amsNetId}}` and `{{amsPort}}`. Each elementary symbol gets a form with its `adsv:type` (for example `REAL` becomes `adsv:REAL` with a `number` property, `INT` becomes `adsv:INT` with an `integer` property and its range, `TIME` becomes `adsv:TIME` with a `string` property) and a `uav:mapToType` naming the OPC UA built-in DataType of its value (for example `nsu=http://opcfoundation.org/UA/;i=10`, `Float`, for `REAL`, and `String` for `TIME`), so its OPC UA variable gets that DataType instead of the default `Float`; one-dimensional arrays of these types, except strings, become `array` properties with an `adsv:elementCount`. Structures and one-dimensional arrays of structures become `object` properties (or `array` properties of `object` items) with an `adsv:structureDefinition` built from the `<DataTypes>` of the `.tmc` file; members the binding cannot describe, such as pointers and bit members, are left out with a console message. Other arrays and other types are skipped with a console message. The Beckhoff driver applies the same mapping when it [browses a running PLC](#beckhoff-ads-and-mitsubishi-mc-protocol-addressing), which needs no `.tmc` file.
 
 > Only symbols that appear in a TwinCAT data area (`<DataArea>`) are exported. Variables you want to read over ADS must therefore have the `{attribute 'TcLinkTo'}` / publish flag set in TwinCAT.
 
@@ -549,7 +943,16 @@ Each generated `*.td.jsonld` can then be uploaded to UA Edge Translator via the 
 4. Drop the resulting `*.csv` next to `UA-WoTGenerator.exe` and run it.
 5. The tool emits `<csvName>.tm.jsonld` containing one Property per primitive tag and one structured Property per UDT‑typed tag (the field offsets inside the UDT are resolved at runtime by the Rockwell driver).
 
-> The Rockwell driver also implements `BrowseAndGenerateTD`, so you can alternatively let UA Edge Translator browse a connected controller live (no CSV needed) when the controller is reachable on the network.
+> The Rockwell driver also implements `BrowseAndGenerateTDAsync`, so you can alternatively let UA Edge Translator browse a connected controller live (no CSV needed) when the controller is reachable on the network.
+
+### Mitsubishi (GX Works3) — exporting the global labels
+
+1. Open the project in **GX Works3**.
+2. In the **Navigation** window, right-click **Label** → **Global Label** (or a global label list under it) and choose **Export to File**. Either **Unicode text** (`*.txt`) or **CSV** (`*.csv`) works; GX Works3 writes both as tab-separated UTF-16 text.
+3. Drop the exported file next to `UA-WoTGenerator.exe` and run it. A `*.csv` or `*.txt` whose header contains **Label Name**, **Data Type** and **Assign (Device/Label)** is read as a GX Works3 label export, and is not passed to the Rockwell or Modbus importers. The columns are found by their English header names, so their order does not matter.
+4. The tool emits `<fileName>.tm.jsonld` following the [W3C WoT MC protocol binding](https://w3c.github.io/wot-binding-templates/bindings/protocols/mcp/), with the `base` `mcp://{{address}}:{{port}}/` and `mcpv:series` `iQ-R`. Change `mcpv:series` for another controller series (on iQ-F, for example, the device numbers of `X` and `Y` are octal). Each label assigned to a device becomes a property whose form addresses that device (`./D100:REAL`, `./X10:BOOL`). The GX Works3 types `Bit`, `Word [Signed]`, `Word [Unsigned]/Bit String [16-bit]`, `Double Word [Signed]`, `Double Word [Unsigned]/Bit String [32-bit]`, `FLOAT [Single Precision]`, `FLOAT [Double Precision]`, `Time`, `String(n)` and `String [Unicode](n)` map to `mcpv:BOOL`, `INT`, `WORD`, `DINT`, `DWORD`, `REAL`, `LREAL`, `TIME`, `STRING` and `WSTRING`; the IEC names (`INT`, `ARRAY [0..9] OF REAL`, ...) are read too. Arrays such as `Word [Signed](0..9)` become `array` properties with an `mcpv:elementCount`; multi-dimensional arrays are flattened. Labels on the input devices `X` and `DX` are read-only, and label comments become property descriptions.
+
+> The MC protocol device commands address devices, not labels. Labels without a device assignment (in label memory) are skipped with a console message, as are constants, timers and counters, bits of word devices (`D100.3`), digit-specified devices (`K4M0`), and module access and link direct devices (`U3E0\G100`, `J1\W100`). Structured labels are skipped as well, because GX Works3 assigns a device to each member in the **Structure Device Setting**, which the label export does not contain. When the members of a structure occupy consecutive words of one device, describe it by hand with an `mcpv:structureDefinition` (see the Mitsubishi driver note under [Installation](#installation)).
 
 ### Siemens (TIA Portal V15.1..V21) — using the project file directly
 
@@ -674,6 +1077,8 @@ A vendor‑provided file is authoritative, has correct register addresses and sc
 
 When no machine‑readable description is available, the asset's **user / reference manual PDF** almost always contains the full register or object map — Modbus tables, EtherNet/IP assembly definitions, OPC UA NodeIds, HTTP endpoints — together with data types, units and scaling factors. A modern multimodal LLM (ChatGPT, Microsoft Copilot, Claude, Gemini, etc.) can read the PDF and emit a WoT Thing Model in one step.
 
+> **Tip**: for assets of the drivers that cannot browse (Modbus TCP and RTU, HTTP, Matter, LoRaWAN, KNX and Mitsubishi MC protocol), the dashboard does this for you: press **Add** on the [Connected Devices](#connected-devices-devices) page, enter the endpoint, and enter the make and model when asked. A GitHub Copilot agent then generates the Thing Description with an adapted version of the prompt below and the binding's example, checks it with the protocol driver and shows it for review. It works from the model's knowledge of the asset rather than an uploaded manual, so use the manual workflow below for rare assets or when you have the manual at hand.
+
 Recommended workflow:
 
 1. Download the official **user manual / reference manual PDF** for your specific firmware revision from the vendor's website. Manuals labelled "Modbus reference", "Communication manual", "EDS file documentation" or similar are best — they contain the register tables you need.
@@ -691,7 +1096,7 @@ Recommended workflow:
    > - `securityDefinitions` must be `{ "nosec_sc": { "scheme": "nosec" } }` and `security` must be `["nosec_sc"]`.
    > - `name` = `"{{name}}"`, `base` = `"<protocol>://{{address}}:{{port}}"`, `title` = product name.
    > - For each variable in the manual's register / object table, emit one entry under `properties` with: `type` (`number`/`integer`/`boolean`/`string`), `readOnly`, `observable: true`, and one form whose binding fields match the protocol.
-   > - For Modbus use `ModbusForm` fields: `href` (e.g. `"40001?quantity=2"`), `op: ["readproperty","observeproperty"]`, `modv:type` (`xsd:float`/`xsd:integer`/`xsd:boolean`/`xsd:string`), `modv:entity` (`HoldingRegister`/`InputRegister`), `modv:pollingTime` (ms), `modv:mostSignificantByte`, `modv:mostSignificantWord`, and `modv:multiplier` if the manual specifies a scaling factor.
+   > - For Modbus use `ModbusForm` fields: `href` (e.g. `"40001?quantity=2"`), `op: ["readproperty","observeproperty"]`, `modv:type` (`xsd:float`/`xsd:integer`/`xsd:boolean`/`xsd:string`), `modv:entity` (`HoldingRegister`/`InputRegister`), `modv:pollingTime` (ms), `modv:mostSignificantByte`, `modv:mostSignificantWord`, and `modv:multiplier` if the manual specifies a scaling factor. Big-endian values (ABCD) need both `modv:mostSignificantByte` and `modv:mostSignificantWord` `true`; word-swapped values (CDAB) need `modv:mostSignificantWord: false`.
    > - For EtherNet/IP use `EIPForm` fields: `href` (tag name), `op`, `type` (`xsd:REAL`, `xsd:DINT`, …), `pollingTime`.
    > - For Siemens S7 use `S7Form` fields: `href`, `op`, `s7:target` (`DB`/`MB`/`EB`/`AB`), `s7:dbnumber`, `s7:start`, `s7:pos`, `s7:size`, `s7:maxlen` (for STRING), `type`, `pollingTime`.
    > - Do **not** invent registers that are not in the manual. If a value in the manual is unclear, omit it rather than guessing.
@@ -704,7 +1109,97 @@ Recommended workflow:
 5. Replace the `{{name}}`, `{{address}}` and `{{port}}` placeholders with the real values for your asset (Eclipse's Edi{td}or WoT-file editor does this automatically for you).
 6. Upload the file to UA Edge Translator using the OPC UA File API exposed under the asset node (or drop it into `/app/settings`) and let the matching protocol driver onboard the asset.
 
+   Alternatively, skip step 5 and import the Thing Model directly with **Import WoT File** on the dashboard's [WoT Files](#wot-files-wot) page. It asks for the placeholder values and the asset name, creates the Thing Description and onboards it.
+
 > **Important**: an LLM can misread tables, especially in scanned PDFs, multi‑column layouts or manuals with several variants of the same register map. Always validate the produced Thing Description against the manual and against a live test read from the asset before deploying it to production.
+
+## UA WoT Mapper
+
+### Mapping WoT Properties to OPC UA Information Model Types
+
+`UA-WoTGenerator` (above) produces WoT Thing Models whose properties are addressed by their native protocol binding (Modbus register, S7 offset, EtherNet/IP tag, etc.). To also surface that data in a specific OPC UA information model type, the `UA-WoTMapper` tool in this repository is a browser-based application that makes this mapping a drag-and-drop exercise.
+
+> The same mapping is available inside UA Edge Translator itself, on the dashboard's [Projections](#projections-projections) page, which maps onto the running server's types and saves and onboards the result in one step.
+
+![UA WoT Mapper](docs/screenshots/wotmapper.png)
+
+### How to use the UA WoT Mapper
+
+* **Left pane — WoT Thing Model/Description.** Open a Thing Model or Thing Description to list all of its properties; the loaded file name is shown at the top of the pane. Each property has a target OPC UA `NodeId` that defaults to `s=<property name>` and can be edited inline by clicking it. Mapped properties additionally show the OPC UA type and (for complex types) the field path they were mapped to.
+* **Right pane — OPC UA nodeset browser.** Load an OPC UA `NodeSet2` information model either from a local `*.xml` file or directly from the [UA Cloud Library](https://uacloudlibrary.opcfoundation.org/); the loaded nodeset name is shown at the top of the pane. The tool resolves and downloads any referenced (dependency) nodesets automatically and shows which namespaces were loaded and which are still missing. The address space is presented as an expandable tree (scoped to the type hierarchy) in which the types belonging to the loaded nodeset are highlighted. Loaded files are retained when you switch to the Settings page and back.
+* **Drag & drop mapping.** Drag any OPC UA type from the nodeset tree onto a WoT property to map them. If the target OPC UA type is a *complex* (structured) type, a dialog lets you pick which field of the structure the property maps to.
+* **Suggest projection.** Proposes mappings for every unmapped property with the same engine as the dashboard's [Projections](#projections-projections) page (see [How Suggest projection works](#how-suggest-projection-works)). It matches the properties against the types of the loaded nodesets and, when too few fit, ranks the companion models among the picked `NodeSet2` files and in the UA Cloud Library (searched by keyword and downloaded automatically, so a Cloud Library account must be configured: see [Configuring the UA Cloud Library connection](#configuring-the-ua-cloud-library-connection)), loads the best one (up to two) with its dependencies next to the loaded nodesets, and maps again. The nodeset tree then shows the added models, with the first one highlighted. Suggested properties show a **Suggested NN%** badge whose tooltip gives the reason. Review them, change or remove any, then save the mapped model. Running **Suggest projection** without a loaded nodeset is fine: it loads what it needs.
+* **GitHub Copilot agent (optional).** As in UA Edge Translator, a GitHub Copilot agent does the suggesting when `COPILOT_GITHUB_TOKEN` is set in the mapper's environment and the GitHub Copilot CLI is found, and the built-in heuristic is used otherwise; the result summary says which one ran. Get a token and install the CLI as described in [Configuring GitHub Copilot for Suggest projection](#configuring-github-copilot-for-suggest-projection); `COPILOT_CLI_PATH` and `COPILOT_MODEL` work the same way. The mapper has no settings page for them: set them in the `environmentVariables` of the launch profile in `UA-WoTMapper/Properties/launchSettings.json` (keep the token out of Git), or with `-e COPILOT_GITHUB_TOKEN=...` on `docker run`. The container image ships the CLI as `/usr/local/bin/copilot`; to build it behind a firewall, pass `--build-arg NPM_REGISTRY=<mirror URL>` (for Visual Studio, in `DockerfileBuildArguments` in the git-ignored `UA-WoTMapper/UA-WoTMapper.csproj.user`).
+* **Save the mapped model.** Once the properties are mapped, save the updated Thing Model back out (`Save mapped model`). The tool declares each companion namespace a mapping uses in the JSON-LD `@context` (the first under the `uav` prefix, further ones as `ns1`, `ns2`, ...), the same way the Projections page does, and adds the per-property mapping metadata (`NodeId`, type node id and optional field path) so UA Edge Translator can expose the translated data via the referenced OPC UA Information Model.
+* **Create a Thing Description.** For a loaded Thing Model, `Create Thing Description…` opens a dialog pre-populated with every `{{placeholder}}` found in the model. Fill in the values and save; the tool substitutes them, drops the `tm:ThingModel` marker, writes the resulting Thing Description to the server-side WoT directory (see `WOT_DIRECTORY` below) and immediately loads it in place of the Thing Model.
+
+
+### Configuring the UA Cloud Library connection
+
+The **Settings** page lets you configure the UA Cloud Library endpoint and credentials used to list and download nodesets:
+
+* **Cloud Library URL** — defaults to `https://uacloudlibrary.opcfoundation.org`.
+* **User name** / **Password** — your UA Cloud Library account credentials (a free account can be created at the URL above). These are blank by default.
+
+The tool is **multi-tenant**: settings are held **per user** in the browser's protected session storage, so they survive a page refresh (F5) but stay private to that user and their session. Each user configures their own Cloud Library endpoint and credentials without seeing or affecting other users, and nothing is written to shared server-side storage. Loaded WoT files and OPC UA nodesets are likewise isolated per session. Changes on the Settings page are saved automatically.
+
+Alternatively, the operator can configure a **server-wide account** with these environment variables, so that the nodeset list, dependency resolution and **Suggest projection** download from the Cloud Library without anyone entering credentials:
+
+* `CLOUDLIB_URL` - Cloud Library URL. Defaults to `https://uacloudlibrary.opcfoundation.org`.
+* `CLOUDLIB_USERNAME` / `CLOUDLIB_PASSWORD` - the Cloud Library account. UA Edge Translator's `UACLURL`, `UACLUsername` and `UACLPassword` are accepted too.
+
+The account is used by every user who has not entered credentials of their own on the Settings page, which shows that one is configured. Its password stays on the server and is never sent to the browser. For the Visual Studio **Docker** launch profile, add the variables to its `environmentVariables` in `UA-WoTMapper/Properties/launchSettings.json` (keep them out of Git); for `docker run`, pass them with `-e`.
+
+#### Persisting generated Thing Descriptions
+
+Generated Thing Descriptions are written to a server-side WoT directory, with each user session using its own isolated sub-directory. The base directory defaults to `App_Data/wot` under the content root and can be overridden with the `WOT_DIRECTORY` environment variable (map a volume there to persist the generated files).
+
+Inside the container the application stores this writable state under `/app/App_Data`. Map `/app/App_Data` to a folder on the Docker host so the generated Thing Descriptions survive container restarts and re-creation, and are accessible from the host:
+
+```powershell
+docker run -d --name ua-wotmapper -p 8080:8080 `
+  -v C:/uawotmapper/App_Data:/app/App_Data `
+  ghcr.io/opcfoundation/ua-edgetranslator/wot-mapper:main
+```
+
+(On Linux/macOS use a host path such as `-v /opt/uawotmapper/App_Data:/app/App_Data`.)
+
+### Building and running UA-WoTMapper
+
+`UA-WoTMapper` targets `net11.0` and runs as a standard ASP.NET Core / Blazor Server web app.
+
+Run it locally from the repository:
+
+```powershell
+cd UA-EdgeTranslator
+dotnet run --project UA-WoTMapper\UA-WoTMapper.csproj
+```
+
+Then open the printed URL (e.g. `http://localhost:5124`) in a browser.
+
+Alternatively, run the pre-built container image published to GitHub Container Registry (the container listens on port 8080; map `/app/App_Data` to persist settings and generated Thing Descriptions — see above):
+
+```powershell
+docker run -d --name ua-wotmapper -p 8080:8080 `
+  -v C:/uawotmapper/App_Data:/app/App_Data `
+  ghcr.io/opcfoundation/ua-edgetranslator/wot-mapper:main
+```
+
+To have it download nodesets and companion models from the UA Cloud Library without each user entering credentials, add `-e CLOUDLIB_USERNAME="REPLACE_ME" -e CLOUDLIB_PASSWORD="REPLACE_ME"` (see [Configuring the UA Cloud Library connection](#configuring-the-ua-cloud-library-connection)), and `-e COPILOT_GITHUB_TOKEN="REPLACE_ME"` for the GitHub Copilot agent.
+
+Then open `http://localhost:8080` in a browser.
+
+The `ghcr.io/opcfoundation/ua-edgetranslator/wot-mapper` image is built for `linux/amd64` and `linux/arm64` and published automatically by the [Docker (WoT Mapper)](.github/workflows/docker-publish-wotmapper.yml) GitHub Actions workflow on every push to `main` (tagged `main`) and for released version tags (e.g. `v1.2.3`). When debugging the project in Visual Studio with the **Docker** launch profile, `App_Data` is mounted automatically (via `containerRunArguments` in `launchSettings.json`).
+
+Or build and run it as a Docker container yourself, from the repository root (the build needs the shared `ProjectionSuggestions` library and the root MSBuild files):
+
+```powershell
+cd UA-EdgeTranslator
+docker build -f UA-WoTMapper/Dockerfile -t ua-wotmapper .
+docker run -d --name ua-wotmapper -p 8080:8080 ua-wotmapper
+```
+
+The resulting mapped WoT Thing Model can then be converted into a Thing Description by filling in any placeholders and subsequently uploaded to UA Edge Translator, for example by importing the Thing Model on the dashboard's [WoT Files](#wot-files-wot) page, which asks for the placeholder values and creates the Thing Description for you.
 
 ## Threat Model and Security Considerations
 
@@ -721,11 +1216,19 @@ UA Edge Translator uses a zero trust security model and implements the following
 
 ### STRIDE Analysis of OPC UA server interface
 * Spoofing: Mitigated by OPC UA username/password authentication and client certificate authentication.
-* Tampering: Mitigated by OPC UA message signing and encryption.
+* Tampering: Mitigated by OPC UA message signing and encryption. Asset-management methods that alter the address space require a `SignAndEncrypt` secure channel. Asset names (taken from the Thing Description `name`) are validated against the [asset name rules](#asset-name-rules) and rejected rather than rewritten, so a crafted name cannot write outside `settings/` or take over another asset's polling state. Deleting an asset keeps its Thing Description file by default (see `DELETE_WOT_FILE_ON_ASSET_DELETE`), so an asset deleted by mistake or by a compromised client is restored from `settings/` on restart.
 * Repudiation: Mitigated by OPC UA message signing and encryption, as well as append-only logging.
 * Information Disclosure: Mitigated by OPC UA message encryption.
 * Denial of Service: Mitigated by OPC UA secure channels and session management with maximums set for sessions, subscriptions, monitored items and message size limits.
-* Elevation of Privilege: Mitigated by OPC UA user authentication as well as a provisioning mode preventing read/write access to variables before GDS Push is carried out.
+* Elevation of Privilege: Mitigated by OPC UA user authentication, role-based access to the asset-management methods (`WOTCON_MANAGEMENT_ROLE`, `ConfigureAdmin` by default) as well as a provisioning mode preventing read/write access to variables before GDS Push is carried out.
+
+### STRIDE Analysis of the Diagnostics Dashboard (Web UI)
+* Spoofing: Mitigated by mandatory HTTP Basic authentication with the `OPCUA_USERNAME` / `OPCUA_PASSWORD` credentials.
+* Tampering: Mitigated by running every management action (Discover, Create, Delete, Import WoT File, Onboard All, certificate trust) through the same validated code paths as the OPC UA control interface, including the [asset name rules](#asset-name-rules) and the endpoint policy. Thing Description files are only deleted from the WoT Files page, or with the asset when `DELETE_WOT_FILE_ON_ASSET_DELETE` is set.
+* Repudiation: Mitigated by append-only logging of every management action.
+* Information Disclosure: HTTP Basic credentials are only Base64-encoded; place port `8081` behind a TLS-terminating reverse proxy when remote access is required.
+* Denial of Service: Mitigated by serving the dashboard on a separate port from the OPC UA endpoint, so it can be firewalled independently.
+* Elevation of Privilege: The dashboard is a trusted, authenticated administrator interface; do not expose port `8081` to untrusted networks.
 
 ### STRIDE Analysis of LoRaWAN and OCPP Secure Websocket server interfaces
 * Spoofing: Mitigated by TLS client certificate authentication for the LoRaWAN Network and communication for OCPP Central System.

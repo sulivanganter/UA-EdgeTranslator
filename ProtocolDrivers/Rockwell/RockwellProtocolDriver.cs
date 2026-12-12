@@ -1,4 +1,4 @@
-﻿namespace Opc.Ua.Edge.Translator.ProtocolDrivers
+namespace Opc.Ua.Edge.Translator.ProtocolDrivers
 {
     using libplctag;
     using Newtonsoft.Json;
@@ -7,16 +7,54 @@
     using Serilog;
     using System;
     using System.Collections.Generic;
+    using System.IO;
+    using System.Reflection;
+    using System.Runtime.InteropServices;
+    using System.Threading;
+    using System.Threading.Tasks;
     using System.Linq;
     using System.Net;
     using System.Net.Sockets;
+    using System.Security;
     using System.Text;
 
     public class RockwellProtocolDriver : IProtocolDriver
     {
+        // libplctag.NativeImport extracts the native library matching the current
+        // OS/architecture into AppContext.BaseDirectory (the host's /app), but this
+        // driver runs in its own plugin load context from /app/drivers/rockwell, so
+        // default probing never looks there. Point the "plctag" import at the
+        // extracted file explicitly; returning IntPtr.Zero falls back to default
+        // probing.
+        static RockwellProtocolDriver()
+        {
+            try
+            {
+                NativeLibrary.SetDllImportResolver(typeof(libplctag.NativeImport.plctag).Assembly, ResolvePlcTagNativeLibrary);
+            }
+            catch (InvalidOperationException)
+            {
+                // A resolver is already registered for this assembly instance.
+            }
+        }
+
+        private static IntPtr ResolvePlcTagNativeLibrary(string libraryName, Assembly assembly, DllImportSearchPath? searchPath)
+        {
+            if (libraryName != "plctag")
+            {
+                return IntPtr.Zero;
+            }
+
+            string fileName = OperatingSystem.IsWindows() ? "plctag.dll"
+                : OperatingSystem.IsMacOS() ? "libplctag.dylib"
+                : "libplctag.so";
+
+            return NativeLibrary.TryLoad(Path.Combine(AppContext.BaseDirectory, fileName), out IntPtr handle) ? handle : IntPtr.Zero;
+        }
+
         public string Scheme => "eip";
 
-        public string WoTBindingUri => "https://www.w3.org/2019/wot/eip";
+        public string WoTBindingUri => EIPForm.BindingNamespace;
 
         // Cache of UDT definitions resolved during BrowseAndGenerateTD, keyed by UDT type ID.
         // Avoids re-reading the same UDT definition from the PLC when multiple tags share a type.
@@ -28,86 +66,159 @@
         /// </summary>
         private readonly Dictionary<string, RockwellAsset> _assets = new();
 
-        public IEnumerable<string> Discover()
+        // ListIdentity discovery waits on a blocking UDP receive, so it runs on the thread pool.
+        public Task<IReadOnlyList<string>> DiscoverAsync(CancellationToken cancellationToken = default)
+            => Task.Run<IReadOnlyList<string>>(Discover, cancellationToken);
+
+        // libplctag is synchronous.
+        public Task<ThingDescription> BrowseAndGenerateTDAsync(string assetName, string assetEndpoint, CancellationToken cancellationToken = default)
+            => Task.FromResult(BrowseAndGenerateTD(assetName, assetEndpoint));
+
+        private List<string> Discover()
         {
             List<string> assets = new();
 
-            // Ethernet/IP uses the boradcast message "ListIdentity" to discover PLCs on the network
-            var broadcastAddress = GetBroadcastAddress();
+            // Ethernet/IP uses the broadcast message "ListIdentity" (command 0x63) to discover PLCs on the network
+            (IPAddress localIp, IPAddress broadcastAddress) = GetDiscoveryInterface();
 
-            // Create a UDP client
-            using (var udpClient = new UdpClient())
+            try
             {
+                using var udpClient = new UdpClient(AddressFamily.InterNetwork);
                 udpClient.EnableBroadcast = true;
 
+                // Bind to the chosen interface so the broadcast leaves on the PLC network,
+                // not on a Docker/WSL/VPN adapter the OS might prefer.
+                udpClient.Client.Bind(new IPEndPoint(localIp, 0));
+
                 var listIdentityMessage = new byte[24];
-                for (var i = 0; i < listIdentityMessage.Length; i++)
-                {
-                    listIdentityMessage[i] = 0;
-                }
                 listIdentityMessage[0] = 0x63;
 
-                var endPoint = new IPEndPoint(IPAddress.Parse(broadcastAddress), 0xAF12);
-                udpClient.Send(listIdentityMessage, listIdentityMessage.Length, endPoint);
-                udpClient.Client.ReceiveTimeout = 10000;
+                udpClient.Send(listIdentityMessage, listIdentityMessage.Length, new IPEndPoint(broadcastAddress, EipEndpoint.DefaultPort));
+                Log.Logger.Information("Ethernet/IP discovery: sent ListIdentity from {LocalIp} to {Broadcast}.", localIp, broadcastAddress);
 
-                try
+                udpClient.Client.ReceiveTimeout = 3000;
+                DateTime deadline = DateTime.UtcNow.AddSeconds(5);
+
+                while (DateTime.UtcNow < deadline)
                 {
-                    while (true)
+                    var receiveEndPoint = new IPEndPoint(IPAddress.Any, 0);
+                    byte[] response;
+                    try
                     {
-                        var receiveEndPoint = new IPEndPoint(IPAddress.Any, 0xAF12);
-                        var response = udpClient.Receive(ref receiveEndPoint);
+                        response = udpClient.Receive(ref receiveEndPoint);
+                    }
+                    catch (SocketException ex) when (ex.SocketErrorCode == SocketError.ConnectionReset)
+                    {
+                        // ICMP port unreachable from some host; keep listening
+                        continue;
+                    }
+                    catch (SocketException ex) when (ex.SocketErrorCode == SocketError.TimedOut)
+                    {
+                        break;
+                    }
 
-                        Log.Logger.Information($"Ethernet/IP discovery: Received response from {receiveEndPoint.Address}");
+                    // only accept ListIdentity replies
+                    if (response.Length < 24 || response[0] != 0x63 || response[1] != 0x00)
+                    {
+                        continue;
+                    }
 
-                        assets.Add("eip://" + receiveEndPoint.Address.ToString());
+                    if (receiveEndPoint.Address.Equals(localIp))
+                    {
+                        continue;
+                    }
+
+                    // W3C EtherNet/IP binding form: eip://host/1,0/
+                    if (EipEndpoint.TryParse("eip://" + receiveEndPoint.Address, out EipEndpoint endpoint))
+                    {
+                        string uri = endpoint.ToBaseUri();
+                        if (!assets.Contains(uri))
+                        {
+                            Log.Logger.Information("Ethernet/IP discovery: received response from {Address}.", receiveEndPoint.Address);
+                            assets.Add(uri);
+                        }
                     }
                 }
-                catch (SocketException)
-                {
-                    // do nothing
-                }
+            }
+            catch (Exception ex)
+            {
+                Log.Logger.Error(ex, "Ethernet/IP discovery failed.");
             }
 
             return assets;
         }
 
-        private string GetBroadcastAddress()
+        /// <summary>
+        /// Picks the local IPv4 interface and its subnet broadcast address for discovery:
+        /// ROCKWELL_LOCAL_IP if set, else the first operational, non-loopback, non-tunnel
+        /// interface with an IPv4 default gateway (skips Docker/WSL/VPN adapters).
+        /// </summary>
+        private static (IPAddress Local, IPAddress Broadcast) GetDiscoveryInterface()
         {
-            // try to restricted local broadcast
-            foreach (var adapter in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces())
+            string configured = Environment.GetEnvironmentVariable("ROCKWELL_LOCAL_IP");
+            IPAddress configuredIp = null;
+            if (!string.IsNullOrWhiteSpace(configured) && !IPAddress.TryParse(configured.Trim(), out configuredIp))
             {
-                foreach (var ip in adapter.GetIPProperties().UnicastAddresses)
+                Log.Logger.Warning("Ethernet/IP discovery: ignoring invalid ROCKWELL_LOCAL_IP {Value}.", configured);
+            }
+
+            foreach (var nic in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces())
+            {
+                if (nic.OperationalStatus != System.Net.NetworkInformation.OperationalStatus.Up
+                    || nic.NetworkInterfaceType == System.Net.NetworkInformation.NetworkInterfaceType.Loopback
+                    || nic.NetworkInterfaceType == System.Net.NetworkInformation.NetworkInterfaceType.Tunnel)
                 {
-                    if (ip.Address.AddressFamily == AddressFamily.InterNetwork
-                     && !ip.Address.ToString().StartsWith("169.254.")
-                     && !ip.Address.ToString().StartsWith("127.0."))
+                    continue;
+                }
+
+                var props = nic.GetIPProperties();
+                bool hasIpv4Gateway = props.GatewayAddresses.Any(gw =>
+                    gw.Address.AddressFamily == AddressFamily.InterNetwork && !gw.Address.Equals(IPAddress.Any));
+
+                foreach (var addr in props.UnicastAddresses)
+                {
+                    if (addr.Address.AddressFamily != AddressFamily.InterNetwork)
                     {
-                        var strCurrentIP = ip.Address.ToString().Split('.');
-                        var strIPNetMask = ip.IPv4Mask.ToString().Split('.');
-                        var BroadcastStr = new StringBuilder();
+                        continue;
+                    }
 
-                        for (var i = 0; i < 4; i++)
-                        {
-                            BroadcastStr.Append(((byte)(int.Parse(strCurrentIP[i]) | ~int.Parse(strIPNetMask[i]))).ToString());
-                            if (i != 3) BroadcastStr.Append('.');
-                        }
-
-                        return BroadcastStr.ToString();
+                    bool match = configuredIp != null ? addr.Address.Equals(configuredIp) : hasIpv4Gateway;
+                    if (match)
+                    {
+                        Log.Logger.Information("Ethernet/IP discovery: using local interface {LocalIp} ({Interface}).", addr.Address, nic.Name);
+                        return (addr.Address, GetSubnetBroadcast(addr.Address, addr.IPv4Mask));
                     }
                 }
             }
 
-            // return generic broadcast address
-            return "255.255.255.255";
+            Log.Logger.Warning("Ethernet/IP discovery: no IPv4 interface with a default gateway found; using 255.255.255.255. Set ROCKWELL_LOCAL_IP to choose one.");
+            return (IPAddress.Any, IPAddress.Broadcast);
         }
 
-        public ThingDescription BrowseAndGenerateTD(string assetName, string assetEndpoint)
+        private static IPAddress GetSubnetBroadcast(IPAddress address, IPAddress mask)
+        {
+            if (mask == null || mask.Equals(IPAddress.Any))
+            {
+                return IPAddress.Broadcast;
+            }
+
+            byte[] ip = address.GetAddressBytes();
+            byte[] m = mask.GetAddressBytes();
+            var result = new byte[4];
+            for (int i = 0; i < 4; i++)
+            {
+                result[i] = (byte)(ip[i] | ~m[i]);
+            }
+
+            return new IPAddress(result);
+        }
+
+        private ThingDescription BrowseAndGenerateTD(string assetName, string assetEndpoint)
         {
             ThingDescription td = new()
             {
                 Context = new string[1] { "https://www.w3.org/2022/wot/td/v1.1" },
-                Id = "urn:" + assetName,
+                Id = ThingDescriptionId.FromAssetName(assetName),
                 SecurityDefinitions = new() { NosecSc = new NosecSc() { Scheme = "nosec" } },
                 Security = ["nosec_sc"],
                 Type = ["Thing"],
@@ -118,13 +229,21 @@
                 Actions = new Dictionary<string, TDAction>()
             };
 
-            var address = td.Base.Split([':', '/']);
-            if (address.Length != 4 || address[0] != "eip")
+            if (!EipEndpoint.TryParse(td.Base, out EipEndpoint endpoint))
             {
-                throw new Exception("Expected Rockwell PLC address in the format eip://ipaddress!");
+                throw new Exception("Expected Rockwell PLC address in the format eip://host[:port][/route-path]/!");
             }
 
-            string gateway = address[3];
+            // The binding wants the route path in base, which must end in / so relative
+            // tag hrefs resolve below it, and the binding vocabulary in the context.
+            td.Base = endpoint.ToBaseUri();
+            td.Context = ["https://www.w3.org/2022/wot/td/v1.1", new Dictionary<string, string> { [EIPForm.Prefix] = EIPForm.BindingNamespace }];
+
+            // Browsing reads the Logix tag list, so the controller is a Logix family.
+            td.AdditionalData = new Dictionary<string, object> { [EIPControllers.Term] = EIPController.ControlLogix.ToString() };
+
+            string gateway = endpoint.Gateway;
+            string routePath = endpoint.RoutePath;
 
             // Clear the UDT cache for each new browse
             _udtDefinitionCache.Clear();
@@ -132,7 +251,7 @@
             Tag tags = new()
             {
                 Gateway = gateway,
-                Path = "1,0",
+                Path = routePath,
                 PlcType = PlcType.ControlLogix,
                 Protocol = Protocol.ab_eip,
                 Name = "@tags",
@@ -154,7 +273,7 @@
                     var udtTypeId = GetUdtId(tag);
 
                     // Recursively build the structure definition, resolving nested UDTs
-                    EIPStructureDefinition structDef = ResolveUdtDefinition(gateway, udtTypeId);
+                    EIPStructureDefinition structDef = ResolveUdtDefinition(gateway, routePath, udtTypeId);
 
                     Log.Logger.Information($"EIP Tag: Id={tag.Name} UDT={structDef.TypeName}");
 
@@ -163,10 +282,11 @@
 
                     EIPForm form = new()
                     {
-                        Href = propertyName,
+                        Href = EipTagReference.ToHref(propertyName),
                         Op = [Op.Readproperty, Op.Observeproperty, Op.Writeproperty],
                         PollingTime = 1000,
-                        StructureDefinition = structDef
+                        StructureDefinition = structDef,
+                        Dimensions = ArrayDimensions(tag)
                     };
 
                     Property property = new()
@@ -178,6 +298,15 @@
                         Forms = [form]
                     };
 
+                    // Proposed array extension: an array of this structure.
+                    if (form.IsArray)
+                    {
+                        property.Items = new ArrayItems { Type = TypeEnum.Object };
+                        property.Type = TypeEnum.Array;
+                        property.MinItems = form.EffectiveElementCount;
+                        property.MaxItems = form.EffectiveElementCount;
+                    }
+
                     if (!td.Properties.ContainsKey(propertyName))
                     {
                         td.Properties.Add(propertyName, property);
@@ -185,25 +314,65 @@
                 }
                 else
                 {
-                    Log.Logger.Information($"EIP Tag: Id={tag.Name} Type=" + ParseDataType(tag.Type));
+                    EIPTypeString primitiveType;
+                    try
+                    {
+                        // The low byte is the atomic type; the high bits carry array dimensions.
+                        primitiveType = ParseDataType((ushort)(tag.Type & 0xFF));
+                    }
+                    catch (NotSupportedException ex)
+                    {
+                        // The binding forbids decoding an unsupported type as another one.
+                        Log.Logger.Warning($"EIP Tag: Id={tag.Name} skipped: {ex.Message}");
+                        continue;
+                    }
+
+                    // Proposed array extension: the type word carries the number of array
+                    // dimensions in bits 13-14 and the tag list their sizes.
+                    int[] dimensions = ArrayDimensions(tag);
+                    if (dimensions != null && (primitiveType == EIPTypeString.BOOL || primitiveType == EIPTypeString.STRING))
+                    {
+                        Log.Logger.Warning($"EIP Tag: Id={tag.Name} skipped: arrays of {primitiveType} are not supported.");
+                        continue;
+                    }
+
+                    Log.Logger.Information($"EIP Tag: Id={tag.Name} Type=" + primitiveType + (dimensions != null ? "[" + string.Join(",", dimensions) + "]" : string.Empty));
 
                     string properyName = tag.Name;
 
                     EIPForm form = new()
                     {
-                        Href = properyName + "?0",
+                        Href = EipTagReference.ToHref(properyName),
                         Op = [Op.Readproperty, Op.Observeproperty, Op.Writeproperty],
                         PollingTime = 1000,
-                        Type = ParseDataType(tag.Type)
+                        Type = primitiveType,
+                        Dimensions = dimensions
                     };
 
                     Property property = new()
                     {
-                        Type = TypeEnum.Number,
+                        Type = WotTypeOf(form.Type.Value),
                         ReadOnly = false,
                         Observable = true,
                         Forms = [form]
                     };
+
+                    if (form.IsArray)
+                    {
+                        property.Items = new ArrayItems { Type = property.Type };
+                        EIPTypes.Bounds(primitiveType, out long? itemMin, out long? itemMax);
+                        property.Items.Minimum = itemMin;
+                        property.Items.Maximum = itemMax;
+                        property.Type = TypeEnum.Array;
+                        property.MinItems = form.EffectiveElementCount;
+                        property.MaxItems = form.EffectiveElementCount;
+                    }
+                    else
+                    {
+                        EIPTypes.Bounds(primitiveType, out long? min, out long? max);
+                        property.Minimum = min;
+                        property.Maximum = max;
+                    }
 
                     if (!td.Properties.ContainsKey(properyName))
                     {
@@ -220,7 +389,7 @@
         /// resolving any nested UDT fields. Results are cached by type ID so each
         /// UDT is only read from the PLC once.
         /// </summary>
-        private EIPStructureDefinition ResolveUdtDefinition(string gateway, int udtTypeId)
+        private EIPStructureDefinition ResolveUdtDefinition(string gateway, string routePath, int udtTypeId)
         {
             if (_udtDefinitionCache.TryGetValue(udtTypeId, out EIPStructureDefinition cached))
             {
@@ -229,7 +398,7 @@
 
             Tag udtTag = new() {
                 Gateway = gateway,
-                Path = "1,0",
+                Path = routePath,
                 PlcType = PlcType.ControlLogix,
                 Protocol = Protocol.ab_eip,
                 Name = $"@udt/{udtTypeId}",
@@ -241,6 +410,7 @@
             EIPStructureDefinition structDef = new()
             {
                 TypeName = udt.Name,
+                Size = udt.Size > 0 ? (int?)udt.Size : null,
                 Fields = new EIPFieldDefinition[udt.NumFields]
             };
 
@@ -248,17 +418,20 @@
             {
                 var field = udt.Fields[i];
 
+                // An array member: the template's member info word holds its element count.
+                int[] memberDimensions = (field.Type & TYPE_IS_ARRAY_MEMBER) != 0 && field.Metadata > 0 ? [field.Metadata] : null;
+
                 if (FieldIsUdt(field))
                 {
                     // Nested UDT: recursively resolve its definition
                     int nestedUdtTypeId = GetFieldUdtId(field);
-                    EIPStructureDefinition nestedDef = ResolveUdtDefinition(gateway, nestedUdtTypeId);
+                    EIPStructureDefinition nestedDef = ResolveUdtDefinition(gateway, routePath, nestedUdtTypeId);
 
                     structDef.Fields[i] = new EIPFieldDefinition {
                         Name = field.Name,
-                        Type = null, // no primitive type — use nested structure
-                        Offset = (int)field.Offset,
-                        StructureDefinition = nestedDef
+                        ByteOffset = (int)field.Offset,
+                        StructureDefinition = nestedDef,
+                        Dimensions = memberDimensions
                     };
 
                     Log.Logger.Information(
@@ -266,10 +439,13 @@
                 }
                 else
                 {
+                    ushort atomicType = memberDimensions != null ? (ushort)(field.Type & 0xFF) : field.Type;
                     structDef.Fields[i] = new EIPFieldDefinition {
                         Name = field.Name,
-                        Type = "xsd:" + ParseDataType(field.Type).ToString().Replace("xsd:", ""),
-                        Offset = (int)field.Offset
+                        Type = ParseDataType(atomicType),
+                        ByteOffset = (int)field.Offset,
+                        BitOffset = memberDimensions == null && IsBool(field.Type) ? BitOf(field) : null,
+                        Dimensions = memberDimensions
                     };
                 }
             }
@@ -277,6 +453,9 @@
             _udtDefinitionCache[udtTypeId] = structDef;
             return structDef;
         }
+
+        /// <summary>The bit of a template member type that marks an array member.</summary>
+        private const ushort TYPE_IS_ARRAY_MEMBER = 0x2000;
 
         /// <summary>
         /// Checks whether a UDT field is itself a nested UDT (struct).
@@ -307,7 +486,7 @@
         /// </summary>
         public void RegisterStructureTypes(ThingDescription td, UANodeManager nodeManager)
         {
-            if (td.Properties == null || td.Properties.Count == 0)
+            if (td?.Properties == null || td.Properties.Count == 0)
             {
                 return;
             }
@@ -433,7 +612,7 @@
                 StructureType = StructureType.Structure
             };
 
-            StructureFieldCollection fields = new();
+            List<StructureField> fields = new();
             if (structDef.Fields != null)
             {
                 foreach (EIPFieldDefinition eipField in structDef.Fields)
@@ -446,15 +625,15 @@
                         Name = eipField.Name,
                         Description = new LocalizedText("en", eipField.Description ?? string.Empty),
                         DataType = fieldDataType,
-                        ValueRank = ValueRanks.Scalar,
-                        ArrayDimensions = null,
+                        ValueRank = eipField.IsArray ? ValueRanks.OneDimension : ValueRanks.Scalar,
+                        ArrayDimensions = default,
                         MaxStringLength = 0,
                         IsOptional = false
                     });
                 }
             }
 
-            structureDefinition.Fields = fields;
+            structureDefinition.Fields = new ArrayOf<StructureField>(fields.ToArray());
 
             // --- 2. Default Binary encoding node ---
             NodeId encodingNodeId = new(structDef.TypeName + "Type_Encoding_DefaultBinary", namespaceIndex);
@@ -514,17 +693,17 @@
                     dictionaryNodeId);
 
                 // NamespaceUri property — add as child BEFORE registering the dictionary
-                PropertyState<string> nsProperty = new(dictionary) {
-                    NodeId = new NodeId(namespaceUri + ".BinarySchema.NamespaceUri", namespaceIndex),
-                    BrowseName = new QualifiedName("NamespaceUri", 0),
-                    DisplayName = new LocalizedText("en", "NamespaceUri"),
-                    TypeDefinitionId = VariableTypeIds.PropertyType,
-                    DataType = DataTypeIds.String,
-                    ValueRank = ValueRanks.Scalar,
-                    AccessLevel = AccessLevels.CurrentRead,
-                    UserAccessLevel = AccessLevels.CurrentRead,
-                    Value = namespaceUri
-                };
+                PropertyState<string> nsProperty = PropertyState<string>.With<VariantBuilder>(dictionary);
+                nsProperty.NodeId = new NodeId(namespaceUri + ".BinarySchema.NamespaceUri", namespaceIndex);
+                nsProperty.BrowseName = new QualifiedName("NamespaceUri", 0);
+                nsProperty.DisplayName = new LocalizedText("en", "NamespaceUri");
+                nsProperty.ReferenceTypeId = ReferenceTypeIds.HasProperty;
+                nsProperty.TypeDefinitionId = VariableTypeIds.PropertyType;
+                nsProperty.DataType = DataTypeIds.String;
+                nsProperty.ValueRank = ValueRanks.Scalar;
+                nsProperty.AccessLevel = AccessLevels.CurrentRead;
+                nsProperty.UserAccessLevel = AccessLevels.CurrentRead;
+                nsProperty.Value = namespaceUri;
 
                 // AddChild here is fine — dictionary hasn't been added to the node manager yet
                 dictionary.AddChild(nsProperty);
@@ -537,6 +716,7 @@
                 NodeId = descriptionNodeId,
                 BrowseName = new QualifiedName(structDef.TypeName, namespaceIndex),
                 DisplayName = new LocalizedText("en", structDef.TypeName),
+                ReferenceTypeId = ReferenceTypeIds.HasComponent,
                 TypeDefinitionId = VariableTypeIds.DataTypeDescriptionType,
                 DataType = DataTypeIds.String,
                 ValueRank = ValueRanks.Scalar,
@@ -567,25 +747,67 @@
             RebuildBinarySchemaXml(dictionary, namespaceUri, namespaceIndex, nodeManager);
         }
 
-        private static NodeId MapEIPTypeToOpcUaDataType(string eipType)
+        private static NodeId MapEIPTypeToOpcUaDataType(EIPTypeString? eipType)
         {
             return eipType switch
             {
-                "xsd:BOOL"   => DataTypeIds.Boolean,
-                "xsd:SINT"   => DataTypeIds.SByte,
-                "xsd:INT"    => DataTypeIds.Int16,
-                "xsd:DINT"   => DataTypeIds.Int32,
-                "xsd:LINT"   => DataTypeIds.Int64,
-                "xsd:USINT"  => DataTypeIds.Byte,
-                "xsd:UINT"   => DataTypeIds.UInt16,
-                "xsd:UDINT"  => DataTypeIds.UInt32,
-                "xsd:ULINT"  => DataTypeIds.UInt64,
-                "xsd:REAL"   => DataTypeIds.Float,
-                "xsd:LREAL"  => DataTypeIds.Double,
-                "xsd:STRING" => DataTypeIds.String,
-                _            => DataTypeIds.Float
+                EIPTypeString.BOOL => DataTypeIds.Boolean,
+                EIPTypeString.SINT => DataTypeIds.SByte,
+                EIPTypeString.INT => DataTypeIds.Int16,
+                EIPTypeString.DINT => DataTypeIds.Int32,
+                EIPTypeString.LINT => DataTypeIds.Int64,
+                EIPTypeString.USINT or EIPTypeString.BYTE => DataTypeIds.Byte,
+                EIPTypeString.UINT or EIPTypeString.WORD => DataTypeIds.UInt16,
+                EIPTypeString.UDINT or EIPTypeString.DWORD => DataTypeIds.UInt32,
+                EIPTypeString.ULINT or EIPTypeString.LWORD => DataTypeIds.UInt64,
+                EIPTypeString.REAL => DataTypeIds.Float,
+                EIPTypeString.LREAL => DataTypeIds.Double,
+                EIPTypeString.STRING => DataTypeIds.String,
+                _ => DataTypeIds.BaseDataType
             };
         }
+
+        /// <summary>The WoT data schema type the binding recommends for a Logix type.</summary>
+        internal static TypeEnum WotTypeOf(EIPTypeString type)
+        {
+            return type switch
+            {
+                EIPTypeString.BOOL => TypeEnum.Boolean,
+                EIPTypeString.REAL or EIPTypeString.LREAL => TypeEnum.Number,
+                EIPTypeString.STRING => TypeEnum.String,
+                _ => TypeEnum.Integer
+            };
+        }
+
+        /// <summary>
+        /// The declared dimensions of an array tag (outermost first), or null for a scalar.
+        /// Logix keeps the number of dimensions in bits 13-14 of the symbol type.
+        /// </summary>
+        private static int[] ArrayDimensions(TagInfo tag)
+        {
+            int count = (tag.Type >> 13) & 0x03;
+            if (count == 0 || tag.Dimensions == null)
+            {
+                return null;
+            }
+
+            int[] dimensions = new int[count];
+            for (int i = 0; i < count; i++)
+            {
+                dimensions[i] = (int)tag.Dimensions[i];
+                if (dimensions[i] <= 0)
+                {
+                    return null;
+                }
+            }
+
+            return dimensions;
+        }
+
+        private static bool IsBool(ushort eipDataTypeId) => (eipDataTypeId & 0xFF) == 0xC1;
+
+        /// <summary>The bit of a packed BOOL member, which a Logix template keeps in the member info word.</summary>
+        private static int? BitOf(UdtFieldInfo field) => field.Metadata & 0x07;
 
         /// <summary>
         /// Rebuilds the OPC Binary Schema XML content for the dictionary from
@@ -600,31 +822,40 @@
         {
             var structuredTypes = new StringBuilder();
 
-            // Walk all HasComponent references to find DataTypeDescriptionState children
-            var refs = new List<IReference>();
-            dictionary.GetReferences(nodeManager.SystemContext, refs, ReferenceTypeIds.HasComponent, false);
+            // The descriptions are children of the dictionary (AddChild), which GetReferences does not report
+            var children = new List<BaseInstanceState>();
+            dictionary.GetChildren(nodeManager.SystemContext, children);
 
-            foreach (var r in refs)
+            foreach (BaseInstanceState child in children)
             {
-                var targetId = ExpandedNodeId.ToNodeId(r.TargetId, nodeManager.Server.NamespaceUris);
-                var targetNode = nodeManager.Find(targetId);
-
                 // Only process description nodes (skip the NamespaceUri property etc.)
-                if (targetNode is BaseDataVariableState descNode
+                if (child is BaseDataVariableState descNode
                     && descNode.TypeDefinitionId == VariableTypeIds.DataTypeDescriptionType)
                 {
                     string typeName = descNode.BrowseName.Name;
                     NodeId dtNodeId = new(typeName + "Type", namespaceIndex);
                     var dtNode = nodeManager.Find(dtNodeId) as DataTypeState;
 
-                    if (dtNode?.DataTypeDefinition?.Body is StructureDefinition sd)
+                    if (dtNode != null
+                        && !dtNode.DataTypeDefinition.IsNull
+                        && dtNode.DataTypeDefinition.TryGetValue(out StructureDefinition sd, nodeManager.Server.MessageContext)
+                        && sd != null)
                     {
-                        structuredTypes.AppendLine($"  <opc:StructuredType Name=\"{typeName}\" BaseType=\"ua:ExtensionObject\">");
+                        structuredTypes.AppendLine($"  <opc:StructuredType Name=\"{SecurityElement.Escape(typeName)}\" BaseType=\"ua:ExtensionObject\">");
 
                         foreach (StructureField field in sd.Fields)
                         {
+                            string fieldName = SecurityElement.Escape(field.Name);
                             string bsdType = MapNodeIdToBsdTypeName(field.DataType, namespaceIndex, nodeManager);
-                            structuredTypes.AppendLine($"    <opc:Field Name=\"{field.Name}\" TypeName=\"{bsdType}\" />");
+                            if (field.ValueRank == ValueRanks.OneDimension)
+                            {
+                                structuredTypes.AppendLine($"    <opc:Field Name=\"NoOf{fieldName}\" TypeName=\"opc:Int32\" />");
+                                structuredTypes.AppendLine($"    <opc:Field Name=\"{fieldName}\" TypeName=\"{bsdType}\" LengthField=\"NoOf{fieldName}\" />");
+                            }
+                            else
+                            {
+                                structuredTypes.AppendLine($"    <opc:Field Name=\"{fieldName}\" TypeName=\"{bsdType}\" />");
+                            }
                         }
 
                         structuredTypes.AppendLine("  </opc:StructuredType>");
@@ -637,16 +868,16 @@
                 " xmlns:opc=\"http://opcfoundation.org/BinarySchema/\"" +
                 " xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\"" +
                 " xmlns:ua=\"http://opcfoundation.org/UA/\"" +
-                $" xmlns:tns=\"{namespaceUri}\"" +
+                $" xmlns:tns=\"{SecurityElement.Escape(namespaceUri)}\"" +
                 " DefaultByteOrder=\"LittleEndian\"" +
-                $" TargetNamespace=\"{namespaceUri}\">" +
+                $" TargetNamespace=\"{SecurityElement.Escape(namespaceUri)}\">" +
                 Environment.NewLine +
                 "  <opc:Import Namespace=\"http://opcfoundation.org/UA/\" Location=\"Opc.Ua.BinarySchema.bsd\"/>" +
                 Environment.NewLine +
                 structuredTypes.ToString() +
                 "</opc:TypeDictionary>";
 
-            dictionary.Value = Encoding.UTF8.GetBytes(schemaXml);
+            dictionary.Value = Variant.From((ByteString)Encoding.UTF8.GetBytes(schemaXml));
         }
 
         /// <summary>
@@ -658,9 +889,9 @@
             ushort namespaceIndex,
             UANodeManager nodeManager)
         {
-            if (dataType.NamespaceIndex == 0 && dataType.IdType == IdType.Numeric)
+            if (dataType.NamespaceIndex == 0 && dataType.IdType == IdType.Numeric && dataType.TryGetValue(out uint numericId))
             {
-                return (uint)dataType.Identifier switch
+                return numericId switch
                 {
                     DataTypes.Boolean => "opc:Boolean",
                     DataTypes.SByte   => "opc:SByte",
@@ -678,13 +909,12 @@
                 };
             }
 
-            if (dataType.NamespaceIndex == namespaceIndex)
+            // A nested structure is described under its type name, the DataType name without the Type suffix
+            if (dataType.NamespaceIndex == namespaceIndex
+                && nodeManager.Find(dataType) is DataTypeState customType
+                && customType.BrowseName.Name.EndsWith("Type", StringComparison.Ordinal))
             {
-                var customType = nodeManager.Find(dataType);
-                if (customType != null)
-                {
-                    return "tns:" + customType.BrowseName.Name;
-                }
+                return "tns:" + SecurityElement.Escape(customType.BrowseName.Name[..^"Type".Length]);
             }
 
             return "opc:Variant";
@@ -695,7 +925,7 @@
             // Data Type:   Tag Type Value:     Size of Transmitted Data:
             // BOOL         0x0nC1              1 byte
             // The BOOL value includes an additional field (n) for specifying the bit position within the SINT (n = 0 - 7).
-            if ((eipDataTypeId & 0xC1) == 0xC1)
+            if (IsBool(eipDataTypeId))
             {
                 return EIPTypeString.BOOL;
             }
@@ -712,7 +942,11 @@
                 case 0xC9: return EIPTypeString.ULINT;
                 case 0xCA: return EIPTypeString.REAL;
                 case 0xCB: return EIPTypeString.LREAL;
-                default: return EIPTypeString.REAL;
+                case 0xD1: return EIPTypeString.BYTE;
+                case 0xD2: return EIPTypeString.WORD;
+                case 0xD3: return EIPTypeString.DWORD;
+                case 0xD4: return EIPTypeString.LWORD;
+                default: throw new NotSupportedException($"EtherNet/IP type 0x{eipDataTypeId:X4} is not supported.");
             }
         }
 
@@ -851,25 +1085,90 @@
                 return false;
             }
 
+            // Controller connection entries (such as Cxn:Standard:fc7fc958) and system
+            // tags (__*) are listed with the tags but hold no readable data, per the
+            // Logix 5000 Data Access manual (1756-PM020).
+            if (tag.Name.StartsWith("Cxn:") || tag.Name.StartsWith("__"))
+            {
+                return false;
+            }
+
             return true;
         }
 
-        public IAsset CreateAndConnectAsset(ThingDescription td, out byte unitId)
+        /// <summary>
+        /// Reads the UDT layout of <paramref name="tagPath"/> from the controller: the tag's
+        /// type id from the tag list (the program's list for a program-scoped tag), then its
+        /// template. Returns null when the tag is not a structure or cannot be found, in
+        /// which case reads return the raw bytes.
+        /// </summary>
+        private EIPStructureDefinition ResolveLiveDefinition(RockwellAsset asset, string tagPath, out int[] dimensions)
         {
-            unitId = 1;
-
-            string[] address = td.Base.Split([':', '/']);
-            if ((address.Length != 4) || (address[0] != "eip"))
+            dimensions = null;
+            try
             {
-                throw new Exception("Expected Rockwell PLC address in the format eip://ipaddress!");
+                // Program:Mixer.Recipe.Step -> list "Program:Mixer.@tags", tag "Recipe".
+                string path = tagPath.Split('[')[0];
+                string list = "@tags";
+                if (path.StartsWith("Program:", StringComparison.OrdinalIgnoreCase) && path.IndexOf('.') > 0)
+                {
+                    list = path.Substring(0, path.IndexOf('.')) + ".@tags";
+                    path = path.Substring(path.IndexOf('.') + 1);
+                }
+
+                // The template describes a whole tag, so a member path is not decoded with it.
+                if (path.Contains('.'))
+                {
+                    return null;
+                }
+
+                string name = path;
+
+                Tag tags = new()
+                {
+                    Gateway = asset.GetRemoteEndpoint(),
+                    Path = asset.RoutePath,
+                    PlcType = PlcType.ControlLogix,
+                    Protocol = Protocol.ab_eip,
+                    Name = list,
+                    Timeout = TimeSpan.FromSeconds(10),
+                };
+
+                tags.Read();
+                foreach (TagInfo info in DecodeAllTags(tags))
+                {
+                    if (string.Equals(info.Name, name, StringComparison.OrdinalIgnoreCase) && TagIsUdt(info))
+                    {
+                        dimensions = ArrayDimensions(info);
+                        return ResolveUdtDefinition(asset.GetRemoteEndpoint(), asset.RoutePath, GetUdtId(info));
+                    }
+                }
+
+                Log.Logger.Warning($"EIP tag {tagPath}: no structure found in the controller tag list.");
+            }
+            catch (Exception ex)
+            {
+                Log.Logger.Warning($"EIP tag {tagPath}: could not read its structure from the controller: {ex.Message}");
+            }
+
+            return null;
+        }
+
+        public async Task<AssetConnection> CreateAndConnectAssetAsync(ThingDescription td, CancellationToken cancellationToken = default)
+        {
+            byte unitId = 1;
+
+            if (!EipEndpoint.TryParse(td.Base, out EipEndpoint endpoint))
+            {
+                throw new Exception("Expected Rockwell PLC address in the format eip://host[:port][/route-path]/!");
             }
 
             RockwellAsset asset = new();
-            asset.Connect(address[3], 0);
+            await asset.ConnectAsync(endpoint, EIPControllers.FromThingDescription(td), cancellationToken).ConfigureAwait(false);
 
             _assets[td.Name] = asset;
 
-            return asset;
+            return new AssetConnection(asset, unitId);
         }
 
         public AssetTag CreateTag(
@@ -883,23 +1182,90 @@
         {
             EIPForm eipForm = JsonConvert.DeserializeObject<EIPForm>(form.ToString());
 
-            // Register the UDT structure definition on the asset so
-            // Read() can decode the raw PLC bytes at EIP field offsets.
-            if ((eipForm.StructureDefinition != null) && _assets.TryGetValue(td.Name, out var asset))
+            _assets.TryGetValue(td.Name, out RockwellAsset asset);
+            EIPController controller = asset?.Controller ?? EIPControllers.FromThingDescription(td);
+
+            // A Consumer that can browse the controller prefers the live structure layout
+            // over an embedded one, which can go stale after a program download. An
+            // unreachable controller is not asked: each tag would wait out the timeout while
+            // the server is still starting.
+            if (eipForm.Type == null && asset != null && asset.IsConnected && EIPControllers.IsBrowsable(controller))
             {
-                asset.RegisterUdtDefinition(eipForm.Href, eipForm.StructureDefinition);
+                EIPStructureDefinition live = ResolveLiveDefinition(asset, EipTagReference.Parse(eipForm.Href).TagPath, out int[] liveDimensions);
+                if (live != null)
+                {
+                    if (eipForm.StructureDefinition != null && !SameLayout(eipForm.StructureDefinition, live))
+                    {
+                        Log.Logger.Warning($"EIP tag {eipForm.Href}: the embedded eipv:structureDefinition differs from the controller's; using the controller's.");
+                    }
+
+                    eipForm.StructureDefinition = live;
+
+                    // An array of the structure keeps the dimensions the TD states, or the live ones.
+                    if (eipForm.Dimensions == null)
+                    {
+                        eipForm.Dimensions = liveDimensions;
+                    }
+                }
             }
+
+            // Every normative rule of the binding, for the declared controller family.
+            string problem = eipForm.Validate(controller);
+            if (problem != null)
+            {
+                throw new ArgumentException($"Form {eipForm.Href}: {problem}");
+            }
+
+            // The asset encodes and decodes the value from the form: its type, conversion,
+            // timeout and structure definition.
+            asset?.RegisterForm(eipForm.Href, eipForm);
 
             return new AssetTag()
             {
                 Name = variableId,
                 Address = eipForm.Href,
                 UnitID = unitId,
-                Type = eipForm.StructureDefinition != null ? "UDT" : eipForm.Type.ToString(),
-                PollingInterval = (int)eipForm.PollingTime,
+                Type = eipForm.StructureDefinition != null ? "UDT" : eipForm.Type?.ToString(),
+                PollingInterval = (int)eipForm.EffectivePollingTime,
                 MappedUAExpandedNodeID = mappedUAExpandedNodeId,
                 MappedUAFieldPath = mappedUAFieldPath
             };
+        }
+
+        /// <summary>
+        /// True when two structure definitions describe the same wire layout: the same
+        /// fields, types, byte and bit offsets, array dimensions and, when both state it,
+        /// the same byte size.
+        /// </summary>
+        internal static bool SameLayout(EIPStructureDefinition a, EIPStructureDefinition b)
+        {
+            if (a == null || b == null)
+            {
+                return a == b;
+            }
+
+            if ((a.Size.HasValue && b.Size.HasValue && a.Size != b.Size)
+                || (a.Fields?.Length ?? 0) != (b.Fields?.Length ?? 0))
+            {
+                return false;
+            }
+
+            for (int i = 0; i < (a.Fields?.Length ?? 0); i++)
+            {
+                EIPFieldDefinition x = a.Fields[i];
+                EIPFieldDefinition y = b.Fields[i];
+                if (!string.Equals(x.Name, y.Name, StringComparison.OrdinalIgnoreCase)
+                    || x.Type != y.Type
+                    || x.ByteOffset != y.ByteOffset
+                    || (x.Type == EIPTypeString.BOOL && (x.BitOffset ?? 0) != (y.BitOffset ?? 0))
+                    || x.ElementCount != y.ElementCount
+                    || !SameLayout(x.StructureDefinition, y.StructureDefinition))
+                {
+                    return false;
+                }
+            }
+
+            return true;
         }
     }
 }

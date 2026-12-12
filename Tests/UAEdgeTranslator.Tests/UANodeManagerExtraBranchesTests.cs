@@ -7,6 +7,8 @@ namespace Opc.Ua.Edge.Translator.Tests
     using System.Collections;
     using System.Collections.Generic;
     using System.Reflection;
+    using System.Threading;
+    using System.Threading.Tasks;
     using System.Runtime.CompilerServices;
     using Xunit;
 
@@ -75,7 +77,7 @@ namespace Opc.Ua.Edge.Translator.Tests
             UANodeManager nm = NewBareInstance();
             MethodInfo encodeField = _sut.GetMethod("EncodeField", BindingFlags.NonPublic | BindingFlags.Instance);
 
-            using BinaryEncoder encoder = new(new ServiceMessageContext(Program.Telemetry));
+            using BinaryEncoder encoder = new(ServiceMessageContext.Create(Program.Telemetry));
             StructureField field = new()
             {
                 Name = "field",
@@ -108,7 +110,7 @@ namespace Opc.Ua.Edge.Translator.Tests
             UANodeManager nm = NewBareInstance();
             MethodInfo encodeField = _sut.GetMethod("EncodeField", BindingFlags.NonPublic | BindingFlags.Instance);
 
-            using BinaryEncoder encoder = new(new ServiceMessageContext(Program.Telemetry));
+            using BinaryEncoder encoder = new(ServiceMessageContext.Create(Program.Telemetry));
             StructureField field = new()
             {
                 Name = "field",
@@ -125,7 +127,7 @@ namespace Opc.Ua.Edge.Translator.Tests
             UANodeManager nm = NewBareInstance();
             MethodInfo encodeField = _sut.GetMethod("EncodeField", BindingFlags.NonPublic | BindingFlags.Instance);
 
-            using BinaryEncoder encoder = new(new ServiceMessageContext(Program.Telemetry));
+            using BinaryEncoder encoder = new(ServiceMessageContext.Create(Program.Telemetry));
             StructureField field = new()
             {
                 Name = "field",
@@ -147,8 +149,8 @@ namespace Opc.Ua.Edge.Translator.Tests
             UANodeManager nm = NewBareInstance();
             MethodInfo parse = _sut.GetMethod("ParseExpandedNodeId", BindingFlags.NonPublic | BindingFlags.Instance);
 
-            Assert.Null(parse.Invoke(nm, new object[] { null }));
-            Assert.Null(parse.Invoke(nm, new object[] { string.Empty }));
+            NodeIdAssert.IsNullId(parse.Invoke(nm, new object[] { null }));
+            NodeIdAssert.IsNullId(parse.Invoke(nm, new object[] { string.Empty }));
         }
 
         [Fact]
@@ -157,9 +159,9 @@ namespace Opc.Ua.Edge.Translator.Tests
             UANodeManager nm = NewBareInstance();
             MethodInfo parse = _sut.GetMethod("ParseExpandedNodeId", BindingFlags.NonPublic | BindingFlags.Instance);
 
-            Assert.Null(parse.Invoke(nm, new object[] { "not-a-node-id" }));
-            Assert.Null(parse.Invoke(nm, new object[] { "ns=2;i=42" }));
-            Assert.Null(parse.Invoke(nm, new object[] { "nsu=http://x/;g=guidish" }));
+            NodeIdAssert.IsNullId(parse.Invoke(nm, new object[] { "not-a-node-id" }));
+            NodeIdAssert.IsNullId(parse.Invoke(nm, new object[] { "ns=2;i=42" }));
+            NodeIdAssert.IsNullId(parse.Invoke(nm, new object[] { "nsu=http://x/;g=guidish" }));
         }
 
         // ---------------- Reconnect helpers ----------------
@@ -200,8 +202,8 @@ namespace Opc.Ua.Edge.Translator.Tests
             UANodeManager nm = NewBareInstance();
             ReconnectAsset asset = new() { Endpoint = string.Empty };
 
-            MethodInfo m = _sut.GetMethod("TryReconnect", BindingFlags.NonPublic | BindingFlags.Instance);
-            m.Invoke(nm, new object[] { "asset-empty", asset });
+            MethodInfo m = _sut.GetMethod("TryReconnectAsync", BindingFlags.NonPublic | BindingFlags.Instance);
+            ((Task)m.Invoke(nm, new object[] { "asset-empty", asset, CancellationToken.None })).GetAwaiter().GetResult();
 
             // Endpoint was empty, so Disconnect/Connect must NOT have been called.
             Assert.Equal(0, asset.DisconnectCalls);
@@ -217,6 +219,26 @@ namespace Opc.Ua.Edge.Translator.Tests
         }
 
         [Fact]
+        public void TryReconnect_skips_when_remote_endpoint_is_malformed_uri_and_schedules_next_attempt()
+        {
+            UANodeManager nm = NewBareInstance();
+            ReconnectAsset asset = new() { Endpoint = "opc.da://" };
+
+            MethodInfo m = _sut.GetMethod("TryReconnectAsync", BindingFlags.NonPublic | BindingFlags.Instance);
+            ((Task)m.Invoke(nm, new object[] { "asset-malformed-uri", asset, CancellationToken.None })).GetAwaiter().GetResult();
+
+            Assert.Equal(0, asset.DisconnectCalls);
+            Assert.Equal(0, asset.ConnectCalls);
+
+            FieldInfo statesField = _sut.GetField("_reconnectStates", BindingFlags.NonPublic | BindingFlags.Instance);
+            object map = statesField.GetValue(nm);
+            object state = map.GetType().GetMethod("get_Item").Invoke(map, new object[] { "asset-malformed-uri" });
+            Assert.NotNull(state);
+            FieldInfo failuresField = state.GetType().GetField("ConsecutiveFailures");
+            Assert.Equal(1, (int)failuresField.GetValue(state));
+        }
+
+        [Fact]
         public void TryReconnect_clears_reconnect_state_on_successful_reconnect()
         {
             UANodeManager nm = NewBareInstance();
@@ -226,8 +248,8 @@ namespace Opc.Ua.Edge.Translator.Tests
                 ConnectedAfterConnect = true
             };
 
-            MethodInfo m = _sut.GetMethod("TryReconnect", BindingFlags.NonPublic | BindingFlags.Instance);
-            m.Invoke(nm, new object[] { "asset-ok", asset });
+            MethodInfo m = _sut.GetMethod("TryReconnectAsync", BindingFlags.NonPublic | BindingFlags.Instance);
+            ((Task)m.Invoke(nm, new object[] { "asset-ok", asset, CancellationToken.None })).GetAwaiter().GetResult();
 
             Assert.Equal(1, asset.DisconnectCalls);
             Assert.Equal(1, asset.ConnectCalls);
@@ -251,12 +273,29 @@ namespace Opc.Ua.Edge.Translator.Tests
                 ConnectedAfterConnect = true
             };
 
-            MethodInfo m = _sut.GetMethod("TryReconnect", BindingFlags.NonPublic | BindingFlags.Instance);
-            m.Invoke(nm, new object[] { "asset-bad-port", asset });
+            MethodInfo m = _sut.GetMethod("TryReconnectAsync", BindingFlags.NonPublic | BindingFlags.Instance);
+            ((Task)m.Invoke(nm, new object[] { "asset-bad-port", asset, CancellationToken.None })).GetAwaiter().GetResult();
 
             Assert.Equal(1, asset.ConnectCalls);
             Assert.Equal("host", asset.LastConnectHost);
             Assert.Equal(0, asset.LastConnectPort);
+        }
+
+        [Fact]
+        public void TryReconnect_restarts_event_subscription_after_successful_reconnect()
+        {
+            UANodeManager nm = NewBareInstance();
+            ReconnectAsset asset = new()
+            {
+                Endpoint = "opc.ae://localhost/Matrikon.AE.Simulation.1",
+                ConnectedAfterConnect = true
+            };
+
+            MethodInfo m = _sut.GetMethod("TryReconnectAsync", BindingFlags.NonPublic | BindingFlags.Instance);
+            ((Task)m.Invoke(nm, new object[] { "asset-ae", asset, CancellationToken.None })).GetAwaiter().GetResult();
+
+            Assert.Equal(1, asset.ConnectCalls);
+            Assert.Equal(1, asset.StartEventSubscriptionCalls);
         }
 
         [Fact]
@@ -269,8 +308,8 @@ namespace Opc.Ua.Edge.Translator.Tests
                 ConnectedAfterConnect = false
             };
 
-            MethodInfo m = _sut.GetMethod("TryReconnect", BindingFlags.NonPublic | BindingFlags.Instance);
-            m.Invoke(nm, new object[] { "asset-still-down", asset });
+            MethodInfo m = _sut.GetMethod("TryReconnectAsync", BindingFlags.NonPublic | BindingFlags.Instance);
+            ((Task)m.Invoke(nm, new object[] { "asset-still-down", asset, CancellationToken.None })).GetAwaiter().GetResult();
 
             FieldInfo statesField = _sut.GetField("_reconnectStates", BindingFlags.NonPublic | BindingFlags.Instance);
             object map = statesField.GetValue(nm);
@@ -289,9 +328,9 @@ namespace Opc.Ua.Edge.Translator.Tests
                 ThrowOnConnect = true
             };
 
-            MethodInfo m = _sut.GetMethod("TryReconnect", BindingFlags.NonPublic | BindingFlags.Instance);
+            MethodInfo m = _sut.GetMethod("TryReconnectAsync", BindingFlags.NonPublic | BindingFlags.Instance);
             // The catch path swallows the exception and still schedules a retry.
-            m.Invoke(nm, new object[] { "asset-throws", asset });
+            ((Task)m.Invoke(nm, new object[] { "asset-throws", asset, CancellationToken.None })).GetAwaiter().GetResult();
 
             FieldInfo statesField = _sut.GetField("_reconnectStates", BindingFlags.NonPublic | BindingFlags.Instance);
             object map = statesField.GetValue(nm);
@@ -316,15 +355,22 @@ namespace Opc.Ua.Edge.Translator.Tests
             throw new InvalidOperationException("ReconnectState type not found.");
         }
 
-        private sealed class ReconnectAsset : IAsset
+        private sealed class ReconnectAsset : IEventingAsset
         {
             public string Endpoint { get; set; }
             public bool ConnectedAfterConnect { get; set; }
             public bool ThrowOnConnect { get; set; }
             public int ConnectCalls { get; private set; }
             public int DisconnectCalls { get; private set; }
+            public int StartEventSubscriptionCalls { get; private set; }
             public string LastConnectHost { get; private set; }
             public int LastConnectPort { get; private set; }
+
+            public event EventHandler<AlarmEvent> AlarmReceived
+            {
+                add { }
+                remove { }
+            }
 
             private bool _isConnected;
 
@@ -332,7 +378,7 @@ namespace Opc.Ua.Edge.Translator.Tests
 
             public string GetRemoteEndpoint() => Endpoint;
 
-            public void Connect(string ipAddress, int port)
+            public Task ConnectAsync(string ipAddress, int port, CancellationToken cancellationToken = default)
             {
                 ConnectCalls++;
                 LastConnectHost = ipAddress;
@@ -343,22 +389,35 @@ namespace Opc.Ua.Edge.Translator.Tests
                 }
 
                 _isConnected = ConnectedAfterConnect;
+                return Task.CompletedTask;
             }
 
-            public void Disconnect()
+            public Task DisconnectAsync(CancellationToken cancellationToken = default)
             {
                 DisconnectCalls++;
                 _isConnected = false;
+                return Task.CompletedTask;
             }
 
-            public object Read(AssetTag tag) => null;
-
-            public void Write(AssetTag tag, object value) { }
-
-            public string ExecuteAction(MethodState method, IList<object> inputArgs, ref IList<object> outputArgs)
+            public void StartEventSubscription()
             {
-                outputArgs ??= new List<object>();
-                return null;
+                StartEventSubscriptionCalls++;
+            }
+
+            public void RefreshEventSubscription() { }
+
+            public void StopEventSubscription() { }
+
+            public object Read(AssetTag tag) => null;
+            public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+
+            public Task<object> ReadAsync(AssetTag tag, CancellationToken cancellationToken = default) => Task.FromResult<object>(null);
+
+            public Task WriteAsync(AssetTag tag, object value, CancellationToken cancellationToken = default) => Task.CompletedTask;
+
+            public Task<AssetActionResult> ExecuteActionAsync(MethodState method, IList<object> inputArgs, CancellationToken cancellationToken = default)
+            {
+                return Task.FromResult(AssetActionResult.FromOutputs(null, new List<object>()));
             }
         }
     }

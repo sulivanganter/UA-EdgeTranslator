@@ -2,6 +2,8 @@
 {
     using Opc.Ua.Edge.Translator.Models;
     using System.Collections.Generic;
+    using System.Threading;
+    using System.Threading.Tasks;
 
     public interface IProtocolDriver
     {
@@ -9,11 +11,25 @@
 
         public string WoTBindingUri { get; }
 
-        public IEnumerable<string> Discover();
+        /// <summary>
+        /// Returns the endpoints of the assets this driver finds on the network.
+        /// </summary>
+        public Task<IReadOnlyList<string>> DiscoverAsync(CancellationToken cancellationToken = default);
 
-        public ThingDescription BrowseAndGenerateTD(string assetName, string assetEndpoint);
+        /// <summary>
+        /// Browses the asset at <paramref name="assetEndpoint"/> and generates its Thing Description.
+        /// Drivers whose protocol cannot list the data points of an asset throw
+        /// <see cref="System.NotImplementedException"/>; CreateAssetForEndpoint then returns
+        /// BadNotImplemented, and the dashboard offers to generate the Thing Description with
+        /// GitHub Copilot from the asset's make and model instead.
+        /// </summary>
+        public Task<ThingDescription> BrowseAndGenerateTDAsync(string assetName, string assetEndpoint, CancellationToken cancellationToken = default);
 
-        public IAsset CreateAndConnectAsset(ThingDescription td, out byte unitId);
+        /// <summary>
+        /// Creates the asset for the given Thing Description and connects it.
+        /// </summary>
+        /// <returns>The connected asset together with its protocol unit id.</returns>
+        public Task<AssetConnection> CreateAndConnectAssetAsync(ThingDescription td, CancellationToken cancellationToken = default);
 
         public AssetTag CreateTag(
             ThingDescription td,

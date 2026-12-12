@@ -5,6 +5,8 @@ namespace Opc.Ua.Edge.Translator.ProtocolDrivers
     using Opc.Ua.Edge.Translator.Models;
     using System;
     using System.Collections.Generic;
+    using System.Threading;
+    using System.Threading.Tasks;
 
     public class HTTPClientProtocolDriver : IProtocolDriver
     {
@@ -12,32 +14,21 @@ namespace Opc.Ua.Edge.Translator.ProtocolDrivers
 
         public string WoTBindingUri => "https://www.w3.org/2011/http";
 
-        public IEnumerable<string> Discover()
+        public Task<IReadOnlyList<string>> DiscoverAsync(CancellationToken cancellationToken = default)
         {
             // HTTP REST endpoints do not support discovery
-            return new List<string>();
+            return Task.FromResult<IReadOnlyList<string>>(Array.Empty<string>());
         }
 
-        public ThingDescription BrowseAndGenerateTD(string assetName, string assetEndpoint)
+        /// <summary>A REST API cannot be listed generically, so its Thing Description must be provided.</summary>
+        public Task<ThingDescription> BrowseAndGenerateTDAsync(string assetName, string assetEndpoint, CancellationToken cancellationToken = default)
         {
-            return new ThingDescription()
-            {
-                Context = ["https://www.w3.org/2022/wot/td/v1.1"],
-                Id = "urn:" + assetName,
-                SecurityDefinitions = new() { NosecSc = new NosecSc() { Scheme = "nosec" } },
-                Security = ["nosec_sc"],
-                Type = ["Thing"],
-                Name = assetName,
-                Base = assetEndpoint,
-                Title = assetName,
-                Properties = new Dictionary<string, Property>(),
-                Actions = new Dictionary<string, TDAction>()
-            };
+            return Task.FromException<ThingDescription>(new NotImplementedException("HTTP endpoints cannot be browsed for their resources, so a WoT Thing Description must be provided for them."));
         }
 
-        public IAsset CreateAndConnectAsset(ThingDescription td, out byte unitId)
+        public async Task<AssetConnection> CreateAndConnectAssetAsync(ThingDescription td, CancellationToken cancellationToken = default)
         {
-            unitId = 1;
+            byte unitId = 1;
 
             Uri uri;
             try
@@ -55,9 +46,9 @@ namespace Opc.Ua.Edge.Translator.ProtocolDrivers
             }
 
             HTTPClientAsset asset = new();
-            asset.Connect(uri.GetLeftPart(UriPartial.Authority), 0);
+            await asset.ConnectAsync(uri.GetLeftPart(UriPartial.Authority), 0, cancellationToken).ConfigureAwait(false);
 
-            return asset;
+            return new AssetConnection(asset, unitId);
         }
 
         public AssetTag CreateTag(

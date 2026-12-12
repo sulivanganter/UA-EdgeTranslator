@@ -7,6 +7,8 @@ namespace Opc.Ua.Edge.Translator.Tests
     using System.Collections;
     using System.Collections.Generic;
     using System.Reflection;
+    using System.Threading;
+    using System.Threading.Tasks;
     using System.Runtime.CompilerServices;
     using Xunit;
 
@@ -162,7 +164,7 @@ namespace Opc.Ua.Edge.Translator.Tests
                 BrowseName = new QualifiedName("dateVar", 1),
                 DisplayName = new LocalizedText("en", "dateVar"),
                 DataType = new NodeId((uint)DataTypes.DateTime, 0),
-                Value = DateTime.MinValue
+                Value = Variant.From((DateTimeUtc)DateTime.MinValue)
             };
 
             AddUaVariable(nm, "dateVar", variable);
@@ -173,7 +175,7 @@ namespace Opc.Ua.Edge.Translator.Tests
             MethodInfo update = _sut.GetMethod("UpdateUAServerVariable", BindingFlags.NonPublic | BindingFlags.Instance);
             update.Invoke(nm, new object[] { tag, offset, true });
 
-            Assert.Equal(offset.UtcDateTime, variable.Value);
+            Assert.Equal(offset.UtcDateTime, VariantConversion.ToClrValue(variable.Value));
         }
 
         // ---------------- UpdateUAServerProperty ----------------
@@ -265,29 +267,30 @@ namespace Opc.Ua.Edge.Translator.Tests
                 DisplayName = new LocalizedText("en", "reset")
             };
 
-            IList<object> inputs = new List<object>();
-            IList<object> outputs = new List<object>();
+            ArrayOf<Variant> inputs = default;
+            List<Variant> outputs = new();
 
-            MethodInfo m = _sut.GetMethod("OnTDActionCalled", BindingFlags.NonPublic | BindingFlags.Instance);
-            object result = m.Invoke(nm, new object[] { null, method, inputs, outputs });
-
-            ServiceResult sr = (ServiceResult)result;
-            Assert.Equal(StatusCodes.BadInternalError, sr.StatusCode.Code);
+            ServiceResult sr = AsyncHandlerInvoker.CallMethod(nm, "OnTDActionCalledAsync", method, inputs, outputs);
+            // Compare uint to uint: StatusCodes.* is a StatusCode in SDK 2.0.0, and mixing it
+            // with the uint Code would compare boxed values of different types.
+            Assert.Equal((uint)StatusCodes.BadInternalError, sr.StatusCode.Code);
         }
 
         [Theory]
-        [InlineData("ok", StatusCodes.Good)]
-        [InlineData("OK", StatusCodes.Good)]
-        [InlineData("success", StatusCodes.Good)]
-        [InlineData("Success", StatusCodes.Good)]
-        public void OnTDActionCalled_returns_Good_when_asset_returns_ok_or_success(string actionResult, uint expectedStatus)
+        [InlineData("ok")]
+        [InlineData("OK")]
+        [InlineData("success")]
+        [InlineData("Success")]
+        public void OnTDActionCalled_returns_Good_when_asset_returns_ok_or_success(string actionResult)
         {
             UANodeManager nm = NewBareInstance();
             AddAsset(nm, "asset-1", new ActionAsset { Result = actionResult });
 
             ServiceResult sr = InvokeOnTdAction(nm, "asset-1");
 
-            Assert.Equal(expectedStatus, sr.StatusCode.Code);
+            // Every case expected StatusCodes.Good, which is no longer a compile-time
+            // constant and so cannot be passed through InlineData.
+            Assert.Equal((uint)StatusCodes.Good, sr.StatusCode.Code);
         }
 
         [Fact]
@@ -330,11 +333,12 @@ namespace Opc.Ua.Edge.Translator.Tests
                 Base = "noscheme://device:1/1"
             };
 
-            MethodInfo m = _sut.GetMethod("AssetConnectionTest", BindingFlags.NonPublic | BindingFlags.Instance);
-            object[] args = new object[] { td, (byte)0 };
-            TargetInvocationException tie = Assert.Throws<TargetInvocationException>(() => m.Invoke(nm, args));
+            MethodInfo m = _sut.GetMethod("AssetConnectionTestAsync", BindingFlags.NonPublic | BindingFlags.Instance);
+            object[] args = new object[] { td, CancellationToken.None };
+            Task<byte> task = (Task<byte>)m.Invoke(nm, args);
+            Exception ex = Assert.ThrowsAny<Exception>(() => { task.GetAwaiter().GetResult(); });
 
-            Assert.Contains("No driver installed for base URI", tie.InnerException.Message, StringComparison.Ordinal);
+            Assert.Contains("No driver installed for base URI", ex.Message, StringComparison.Ordinal);
         }
 
         [Fact]
@@ -351,13 +355,12 @@ namespace Opc.Ua.Edge.Translator.Tests
                 Base = "mock://device:1502/3"
             };
 
-            MethodInfo m = _sut.GetMethod("AssetConnectionTest", BindingFlags.NonPublic | BindingFlags.Instance);
-            object[] args = new object[] { td, (byte)0 };
-            m.Invoke(nm, args);
+            MethodInfo m = _sut.GetMethod("AssetConnectionTestAsync", BindingFlags.NonPublic | BindingFlags.Instance);
+            object[] args = new object[] { td, CancellationToken.None };
+            byte unitId = ((Task<byte>)m.Invoke(nm, args)).GetAwaiter().GetResult();
 
-            // unitId out arg is the second positional argument; MockProtocolDriver
-            // parses the trailing "/3" path segment as the unit id.
-            Assert.Equal((byte)3, (byte)args[1]);
+            // MockProtocolDriver parses the trailing "/3" path segment as the unit id.
+            Assert.Equal((byte)3, unitId);
 
             // The asset must have been recorded under td.Name.
             object assetsObj = _sut.GetField("_assets", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(nm);
@@ -402,11 +405,10 @@ namespace Opc.Ua.Edge.Translator.Tests
                 DisplayName = new LocalizedText("en", "act")
             };
 
-            IList<object> inputs = new List<object>();
-            IList<object> outputs = new List<object>();
+            ArrayOf<Variant> inputs = default;
+            List<Variant> outputs = new();
 
-            MethodInfo m = _sut.GetMethod("OnTDActionCalled", BindingFlags.NonPublic | BindingFlags.Instance);
-            return (ServiceResult)m.Invoke(nm, new object[] { null, method, inputs, outputs });
+            return AsyncHandlerInvoker.CallMethod(nm, "OnTDActionCalledAsync", method, inputs, outputs);
         }
 
         private static void ClearProgramDrivers()
@@ -434,20 +436,26 @@ namespace Opc.Ua.Edge.Translator.Tests
 
             public bool IsConnected => true;
 
-            public void Connect(string ipAddress, int port) { }
+            public System.Threading.Tasks.Task ConnectAsync(string ipAddress, int port, System.Threading.CancellationToken cancellationToken = default)
+                => System.Threading.Tasks.Task.CompletedTask;
 
-            public void Disconnect() { }
+            public System.Threading.Tasks.Task DisconnectAsync(System.Threading.CancellationToken cancellationToken = default)
+                => System.Threading.Tasks.Task.CompletedTask;
+
+            public System.Threading.Tasks.ValueTask DisposeAsync()
+                => System.Threading.Tasks.ValueTask.CompletedTask;
 
             public string GetRemoteEndpoint() => string.Empty;
 
-            public object Read(AssetTag tag) => null;
+            public System.Threading.Tasks.Task<object> ReadAsync(AssetTag tag, System.Threading.CancellationToken cancellationToken = default)
+                => System.Threading.Tasks.Task.FromResult<object>(null);
 
-            public void Write(AssetTag tag, object value) { }
+            public System.Threading.Tasks.Task WriteAsync(AssetTag tag, object value, System.Threading.CancellationToken cancellationToken = default)
+                => System.Threading.Tasks.Task.CompletedTask;
 
-            public string ExecuteAction(MethodState method, IList<object> inputArgs, ref IList<object> outputArgs)
+            public System.Threading.Tasks.Task<AssetActionResult> ExecuteActionAsync(MethodState method, IList<object> inputArgs, System.Threading.CancellationToken cancellationToken = default)
             {
-                outputArgs ??= new List<object>();
-                return Result;
+                return System.Threading.Tasks.Task.FromResult(AssetActionResult.FromOutputs(Result, new List<object>()));
             }
         }
     }

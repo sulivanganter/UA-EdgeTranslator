@@ -3,6 +3,7 @@ namespace Opc.Ua.Edge.Translator.Tests
     using Opc.Ua;
     using System;
     using System.Collections;
+    using System.Collections.Generic;
     using System.IO;
     using System.Reflection;
     using System.Runtime.CompilerServices;
@@ -56,7 +57,7 @@ namespace Opc.Ua.Edge.Translator.Tests
             object handle = Activator.CreateInstance(_handleType);
             _handleType.GetField("Stream").SetValue(handle, stream);
             _handleType.GetField("Writing").SetValue(handle, writing);
-            _handleType.GetField("SessionId").SetValue(handle, session ?? NodeId.Null);
+            _handleType.GetField("SessionId").SetValue(handle, session);
             _handleType.GetField("Position").SetValue(handle, 0u);
 
             IDictionary map = GetHandles(fm);
@@ -98,7 +99,7 @@ namespace Opc.Ua.Edge.Translator.Tests
             FileManager fm = NewBareFileManager();
             for (int i = 0; i < 10; i++)
             {
-                AddHandle(fm, new MemoryStream(), writing: false, session: null);
+                AddHandle(fm, new MemoryStream(), writing: false, session: NodeId.Null);
             }
 
             MethodInfo onOpen = _sut.GetMethod("OnOpen", BindingFlags.NonPublic | BindingFlags.Instance);
@@ -147,12 +148,40 @@ namespace Opc.Ua.Edge.Translator.Tests
         }
 
         [Fact]
+        public void OnOpen_and_close_report_the_open_count_to_subscribers()
+        {
+            FileManager fm = NewBareFileManager();
+
+            FieldInfo fileField = _sut.GetField("_file", BindingFlags.NonPublic | BindingFlags.Instance);
+            Opc.Ua.FileState file = (Opc.Ua.FileState)FormatterServicesShim.CreateOpenCountStub();
+            fileField.SetValue(fm, file);
+
+            // Monitored items are notified through OnStateChanged, which only fires
+            // when the change masks are cleared after the value is set.
+            List<ushort> published = [];
+            file.OpenCount.OnStateChanged = (context, node, changes) =>
+            {
+                if ((changes & NodeStateChangeMasks.Value) != 0)
+                {
+                    published.Add(file.OpenCount.Value);
+                }
+            };
+
+            MethodInfo onOpen = _sut.GetMethod("OnOpen", BindingFlags.NonPublic | BindingFlags.Instance);
+            object[] args = new object[] { null, null, null, (byte)1, 0u };
+            Assert.Equal((StatusCode)StatusCodes.Good, ((ServiceResult)onOpen.Invoke(fm, args)).StatusCode);
+
+            CloseMethodStateResult closed = AsyncHandlerInvoker.Invoke<CloseMethodStateResult>(fm, "OnCloseAsync", null, null, NodeId.Null, (uint)args[4], System.Threading.CancellationToken.None);
+            Assert.Equal((StatusCode)StatusCodes.Good, closed.ServiceResult.StatusCode);
+
+            Assert.Equal([(ushort)1, (ushort)0], published);
+        }
+
+        [Fact]
         public void OnCloseAndUpdate_returns_BadInvalidArgument_for_unknown_handle()
         {
             FileManager fm = NewBareFileManager();
-            MethodInfo onClose = _sut.GetMethod("OnCloseAndUpdate", BindingFlags.NonPublic | BindingFlags.Instance);
-
-            ServiceResult sr = (ServiceResult)onClose.Invoke(fm, new object[] { null, null, null, 12345u });
+            ServiceResult sr = AsyncHandlerInvoker.Invoke<ServiceResult>(fm, "OnCloseAndUpdateAsync", null, null, NodeId.Null, 12345u, System.Threading.CancellationToken.None);
             Assert.Equal((StatusCode)StatusCodes.BadInvalidArgument, sr.StatusCode);
         }
 
@@ -162,8 +191,7 @@ namespace Opc.Ua.Edge.Translator.Tests
             FileManager fm = NewBareFileManager();
             uint h = AddHandle(fm, new MemoryStream(), writing: false, session: new NodeId(99, 1));
 
-            MethodInfo onClose = _sut.GetMethod("OnCloseAndUpdate", BindingFlags.NonPublic | BindingFlags.Instance);
-            ServiceResult sr = (ServiceResult)onClose.Invoke(fm, new object[] { null, null, null, h });
+            ServiceResult sr = AsyncHandlerInvoker.Invoke<ServiceResult>(fm, "OnCloseAndUpdateAsync", null, null, NodeId.Null, h, System.Threading.CancellationToken.None);
 
             Assert.Equal((StatusCode)StatusCodes.BadUserAccessDenied, sr.StatusCode);
         }
@@ -180,7 +208,7 @@ namespace Opc.Ua.Edge.Translator.Tests
         {
             // Use FileState (which exposes a settable OpenCount property surface).
             Opc.Ua.FileState fs = new(null);
-            fs.OpenCount = new Opc.Ua.PropertyState<ushort>(fs);
+            fs.OpenCount = Opc.Ua.PropertyState<ushort>.With<Opc.Ua.VariantBuilder>(fs);
             return fs;
         }
     }

@@ -1,17 +1,19 @@
 ﻿namespace Opc.Ua.Edge.Translator
 {
     using Newtonsoft.Json;
-    using Opc.Ua.Cloud.Library.Models;
+    using Newtonsoft.Json.Linq;
     using Opc.Ua.Export;
     using Serilog;
     using System;
     using System.Collections.Generic;
     using System.IO;
+    using System.Linq;
     using System.Net.Http;
     using System.Net.Http.Headers;
     using System.Text;
     using System.Threading;
     using System.Threading.Tasks;
+    using System.Xml;
 
     public class UACloudLibraryClient
     {
@@ -25,6 +27,11 @@
         // calls during onboarding don't re-scan every file under nodesets/ on disk
         // for every dependency lookup.
         private readonly Dictionary<string, string> _nodesetCache = new(StringComparer.OrdinalIgnoreCase);
+
+        // Bumped when uploaded nodesets replace files in the nodesets folder, so every client
+        // drops the copies it cached from before the upload.
+        private static int s_uploadGeneration;
+        private int _cacheGeneration = Volatile.Read(ref s_uploadGeneration);
 
         private readonly SemaphoreSlim _loginLock = new SemaphoreSlim(1, 1);
 
@@ -149,27 +156,20 @@
             // under nodesets/.
             lock (_nodesetCache)
             {
+                int generation = Volatile.Read(ref s_uploadGeneration);
+                if (_cacheGeneration != generation)
+                {
+                    _nodesetCache.Clear();
+                    _cacheGeneration = generation;
+                }
+
                 if (_nodesetCache.TryGetValue(namespaceUrl, out string cached))
                 {
                     return cached;
                 }
             }
 
-            if (_namespacesInCloudLibrary.Count == 0)
-            {
-                await _loginLock.WaitAsync().ConfigureAwait(false);
-                try
-                {
-                    if (_namespacesInCloudLibrary.Count == 0)
-                    {
-                        await LoginAsync().ConfigureAwait(false);
-                    }
-                }
-                finally
-                {
-                    _loginLock.Release();
-                }
-            }
+            await EnsureLoggedInAsync().ConfigureAwait(false);
 
             string filePath = null;
 
@@ -199,10 +199,10 @@
                         }
 
                         string body = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
-                        UANameSpace nameSpace;
+                        string downloadedXml;
                         try
                         {
-                            nameSpace = JsonConvert.DeserializeObject<UANameSpace>(body);
+                            downloadedXml = ReadNodesetXml(body);
                         }
                         catch (JsonException ex)
                         {
@@ -210,20 +210,17 @@
                             return string.Empty;
                         }
 
-                        if (!string.IsNullOrEmpty(nameSpace?.Nodeset?.NodesetXml))
+                        if (!string.IsNullOrEmpty(downloadedXml))
                         {
-                            Uri nodeSetUri = new Uri(namespaceUrl);
-                            var fileName = (nodeSetUri.Host + nodeSetUri.PathAndQuery).TrimEnd('/').Replace('/', '.');
-                            filePath = Path.Combine(Directory.GetCurrentDirectory(), "nodesets", fileName + ".nodeset2.xml");
-                            await File.WriteAllTextAsync(filePath, nameSpace.Nodeset.NodesetXml).ConfigureAwait(false);
+                            filePath = await SaveLocalNodesetAsync(namespaceUrl, downloadedXml).ConfigureAwait(false);
                             Log.Logger.Information("Downloaded nodeset {NamespaceUrl} from cloud library.", namespaceUrl);
 
                             lock (_nodesetCache)
                             {
-                                _nodesetCache[namespaceUrl] = nameSpace.Nodeset.NodesetXml;
+                                _nodesetCache[namespaceUrl] = downloadedXml;
                             }
 
-                            return nameSpace.Nodeset.NodesetXml;
+                            return downloadedXml;
                         }
                         else
                         {
@@ -256,6 +253,229 @@
             }
         }
 
+        /// <summary>
+        /// The nodeset XML of an infomodel/download payload. Only "nodeset.nodesetXml" is read:
+        /// the metadata around it changes between Cloud Library versions ("license" is a URL for
+        /// some models), and a typed model would reject the whole download for it.
+        /// </summary>
+        internal static string ReadNodesetXml(string payload)
+        {
+            if (string.IsNullOrWhiteSpace(payload))
+            {
+                return null;
+            }
+
+            if (JToken.Parse(payload) is not JObject root)
+            {
+                return null;
+            }
+
+            JObject nodeset = root.GetValue("nodeset", StringComparison.OrdinalIgnoreCase) as JObject;
+            JToken xml = nodeset?.GetValue("nodesetXml", StringComparison.OrdinalIgnoreCase);
+            return xml?.Type == JTokenType.String ? (string)xml : null;
+        }
+
+        /// <summary>
+        /// Searches the UA Cloud Library (infomodel/find) for the models whose title, description,
+        /// namespace URI or keywords contain any of <paramref name="keywords"/>; a keyword prefixed
+        /// with "type:" matches the names of the models' types instead. Each model is listed once.
+        /// Empty when the Cloud Library is not configured or cannot be reached.
+        /// </summary>
+        public async Task<IReadOnlyList<CloudLibraryModelInfo>> FindModelsAsync(IEnumerable<string> keywords, CancellationToken cancellationToken = default)
+        {
+            List<string> terms = CloudLibrarySearch.SearchTerms(keywords);
+            if (terms.Count == 0 || string.IsNullOrEmpty(_uaCloudLibraryUrl))
+            {
+                return [];
+            }
+
+            await EnsureLoggedInAsync().ConfigureAwait(false);
+            if (_authHeader is null)
+            {
+                return [];
+            }
+
+            return await CloudLibrarySearch.FindAsync(_client, _uaCloudLibraryUrl, _authHeader, terms, cancellationToken).ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// The namespace URIs of the nodesets available in the UA Cloud Library (latest
+        /// version each), sorted. Empty when the Cloud Library is not configured
+        /// (UACLURL, UACLUsername, UACLPassword) or cannot be reached.
+        /// </summary>
+        public async Task<IReadOnlyList<string>> GetNamespaceUrisAsync()
+        {
+            if (string.IsNullOrEmpty(_uaCloudLibraryUrl))
+            {
+                return [];
+            }
+
+            await EnsureLoggedInAsync().ConfigureAwait(false);
+
+            // LoginAsync fills the dictionary under the login lock; copy it under the same lock.
+            List<string> uris;
+            await _loginLock.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                uris = new(_namespacesInCloudLibrary.Keys);
+            }
+            finally
+            {
+                _loginLock.Release();
+            }
+
+            uris.Sort(StringComparer.Ordinal);
+            return uris;
+        }
+
+        /// <summary>
+        /// The model URIs of the nodesets in the local nodesets folder, sorted. Only each
+        /// file's model table is read, so large nodesets are not parsed in full.
+        /// </summary>
+        public static IReadOnlyList<string> GetLocalNamespaceUris()
+        {
+            SortedSet<string> uris = new(StringComparer.Ordinal);
+
+            string nodesetsDir = Path.Combine(Directory.GetCurrentDirectory(), "nodesets");
+            if (!Directory.Exists(nodesetsDir))
+            {
+                return [];
+            }
+
+            foreach (string file in Directory.GetFiles(nodesetsDir))
+            {
+                try
+                {
+                    using XmlReader reader = XmlReader.Create(file, new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null });
+                    while (reader.Read())
+                    {
+                        if (reader.NodeType == XmlNodeType.Element && reader.LocalName == "Model")
+                        {
+                            string uri = reader.GetAttribute("ModelUri");
+                            if (!string.IsNullOrEmpty(uri) && reader.Depth == 2)
+                            {
+                                uris.Add(uri);
+                            }
+                        }
+                        else if (reader.NodeType == XmlNodeType.EndElement && reader.LocalName == "Models")
+                        {
+                            break;
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Log.Logger.Debug(ex, "Could not read the model table of nodeset candidate file {File}; skipping.", file);
+                }
+            }
+
+            return [.. uris];
+        }
+
+        /// <summary>
+        /// The companion models that can be loaded: the ones in the local nodesets folder and,
+        /// when <paramref name="cloudLibrary"/> is given and configured, the ones in the UA
+        /// Cloud Library, sorted and without the OPC UA core namespace.
+        /// </summary>
+        public static async Task<IReadOnlyList<string>> GetCompanionModelUrisAsync(UACloudLibraryClient cloudLibrary)
+        {
+            SortedSet<string> uris = new(GetLocalNamespaceUris(), StringComparer.Ordinal);
+
+            if (cloudLibrary != null)
+            {
+                foreach (string uri in await cloudLibrary.GetNamespaceUrisAsync().ConfigureAwait(false))
+                {
+                    uris.Add(uri);
+                }
+            }
+
+            uris.Remove(Namespaces.OpcUa);
+            return [.. uris];
+        }
+
+        /// <summary>
+        /// Stores an uploaded NodeSet2 document in the local nodesets folder, named after the
+        /// first model it defines, and returns the model URIs it defines. Throws when the
+        /// document is not a NodeSet2 document or declares no model.
+        /// </summary>
+        public static Task<IReadOnlyList<string>> SaveLocalNodesetAsync(byte[] nodeSetXml)
+        {
+            return SaveLocalNodesetsAsync([NodesetUpload.Read(null, nodeSetXml)]);
+        }
+
+        /// <summary>
+        /// Stores uploaded NodeSet2 documents in the local nodesets folder, each named after the
+        /// first model it defines, and returns the model URIs they define in dependency order
+        /// (required models first), the order to load them in. All of them are stored before
+        /// any is loaded, so they resolve each other's required models from the folder.
+        /// </summary>
+        public static async Task<IReadOnlyList<string>> SaveLocalNodesetsAsync(IEnumerable<NodesetUpload> nodesets)
+        {
+            IReadOnlyList<NodesetUpload> ordered = NodesetUpload.InDependencyOrder(nodesets);
+
+            List<string> models = [];
+            foreach (NodesetUpload nodeset in ordered)
+            {
+                await SaveLocalNodesetAsync(nodeset.Models[0], nodeset.Xml).ConfigureAwait(false);
+                models.AddRange(nodeset.Models);
+            }
+
+            if (ordered.Count > 0)
+            {
+                Interlocked.Increment(ref s_uploadGeneration);
+            }
+
+            return models.Distinct(StringComparer.Ordinal).ToList();
+        }
+
+        /// <summary>
+        /// Stores a nodeset in the local nodesets folder, where <see cref="DownloadNodesetAsync"/>
+        /// finds it before asking the Cloud Library. The file is named after the namespace, so
+        /// storing a namespace again replaces its file. Returns the file path.
+        /// </summary>
+        public static async Task<string> SaveLocalNodesetAsync(string namespaceUrl, string nodesetXml)
+        {
+            string filePath = LocalNodesetPath(namespaceUrl);
+            Directory.CreateDirectory(Path.GetDirectoryName(filePath));
+
+            await File.WriteAllTextAsync(filePath, nodesetXml).ConfigureAwait(false);
+            return filePath;
+        }
+
+        /// <summary>The file in the local nodesets folder a namespace's nodeset is stored as.</summary>
+        private static string LocalNodesetPath(string namespaceUrl)
+        {
+            Uri nodeSetUri = new Uri(namespaceUrl);
+            string fileName = (nodeSetUri.Host + nodeSetUri.PathAndQuery).TrimEnd('/').Replace('/', '.');
+            foreach (char invalid in Path.GetInvalidFileNameChars())
+            {
+                fileName = fileName.Replace(invalid, '_');
+            }
+
+            return Path.Combine(Directory.GetCurrentDirectory(), "nodesets", fileName + ".nodeset2.xml");
+        }
+
+        private async Task EnsureLoggedInAsync()
+        {
+            if (_namespacesInCloudLibrary.Count > 0)
+            {
+                return;
+            }
+
+            await _loginLock.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                if (_namespacesInCloudLibrary.Count == 0)
+                {
+                    await LoginAsync().ConfigureAwait(false);
+                }
+            }
+            finally
+            {
+                _loginLock.Release();
+            }
+        }
+
         public string GetDownloadedNodesetXml(string namespaceUrl)
         {
             if (string.IsNullOrEmpty(namespaceUrl))
@@ -270,7 +490,26 @@
                 return string.Empty;
             }
 
-            foreach (string file in Directory.GetFiles(nodesetsDir))
+            // The file the namespace was stored as (an upload or a download) comes first, so a
+            // nodeset uploaded for it is used rather than another file defining the same model.
+            List<string> files = [.. Directory.GetFiles(nodesetsDir)];
+            try
+            {
+                string stored = LocalNodesetPath(namespaceUrl);
+                int index = files.FindIndex(f => string.Equals(Path.GetFullPath(f), stored, StringComparison.OrdinalIgnoreCase));
+                if (index > 0)
+                {
+                    string match = files[index];
+                    files.RemoveAt(index);
+                    files.Insert(0, match);
+                }
+            }
+            catch (UriFormatException)
+            {
+                // Not a URL, so it was not stored under a name of its own.
+            }
+
+            foreach (string file in files)
             {
                 try
                 {

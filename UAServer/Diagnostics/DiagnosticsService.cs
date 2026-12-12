@@ -4,6 +4,7 @@ namespace Opc.Ua.Edge.Translator.Diagnostics
     using Newtonsoft.Json.Linq;
     using Opc.Ua;
     using Opc.Ua.Cloud;
+    using Opc.Ua.Edge.Translator.Generation;
     using Opc.Ua.Edge.Translator.Interfaces;
     using Opc.Ua.Edge.Translator.Models;
     using Serilog;
@@ -13,9 +14,10 @@ namespace Opc.Ua.Edge.Translator.Diagnostics
     using System.Globalization;
     using System.IO;
     using System.Linq;
-    using System.Reflection;
     using System.Security.Cryptography;
     using System.Security.Cryptography.X509Certificates;
+    using System.Threading;
+using System.Threading.Tasks;
 
     /// <summary>
     /// Read-only provider that produces point-in-time snapshots for the
@@ -42,6 +44,7 @@ namespace Opc.Ua.Edge.Translator.Diagnostics
                 ApplicationUri = config?.ApplicationUri ?? string.Empty,
                 ProductUri = config?.ProductUri ?? string.Empty,
                 Version = GetVersion(),
+                BuildNumber = GetBuildNumber(),
                 Runtime = System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription,
                 HostName = Environment.MachineName,
                 Endpoints = GetEndpoints(config),
@@ -206,6 +209,168 @@ namespace Opc.Ua.Edge.Translator.Diagnostics
         }
 
         /// <summary>
+        /// Runs DiscoverAssets: the endpoints every protocol driver reports, after the
+        /// endpoint policy. Empty when the server is not running.
+        /// </summary>
+        public async Task<IReadOnlyList<string>> DiscoverAssetsAsync()
+        {
+            UANodeManager manager = UANodeManager.Instance;
+            return manager == null ? Array.Empty<string>() : await manager.DiscoverAssetEndpointsAsync().ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// Runs CreateAssetForEndpoint. When the asset's driver cannot browse it (BadNotImplemented),
+        /// <see cref="CreateAssetOutcome.BrowseNotSupported"/> is set and the error is the driver's reason.
+        /// </summary>
+        public async Task<CreateAssetOutcome> CreateAssetForEndpointAsync(string assetName, string endpoint)
+        {
+            UANodeManager manager = UANodeManager.Instance;
+            if (manager == null)
+            {
+                return new CreateAssetOutcome("The OPC UA server is not running.", false);
+            }
+
+            try
+            {
+                ServiceResult result = await manager.CreateAssetForEndpointAsync(assetName, endpoint).ConfigureAwait(false);
+                if (ServiceResult.IsGood(result))
+                {
+                    return CreateAssetOutcome.Created;
+                }
+
+                if (result.StatusCode == StatusCodes.BadNotImplemented)
+                {
+                    string reason = result.LocalizedText.Text;
+                    return new CreateAssetOutcome(string.IsNullOrEmpty(reason) ? "The protocol driver cannot browse this asset." : reason, true);
+                }
+
+                return new CreateAssetOutcome(Describe(result), false);
+            }
+            catch (Exception ex)
+            {
+                Log.Logger.Error(ex, "Creating asset {AssetName} for {Endpoint} from the dashboard failed.", assetName, endpoint);
+                return new CreateAssetOutcome(ex.Message, false);
+            }
+        }
+
+        /// <summary>
+        /// Generates the Thing Description of an asset its driver cannot browse; GitHub Copilot by default.
+        /// </summary>
+        public IThingDescriptionGenerator ThingDescriptionGenerator { get; set; } = new CopilotThingDescriptionGenerator();
+
+        /// <summary>True when <see cref="ThingDescriptionGenerator"/> can run; otherwise <paramref name="reason"/> says why not.</summary>
+        public bool CanGenerateThingDescription(out string reason)
+        {
+            if (ThingDescriptionGenerator == null)
+            {
+                reason = "No Thing Description generator is configured.";
+                return false;
+            }
+
+            return ThingDescriptionGenerator.IsAvailable(out reason);
+        }
+
+        /// <summary>
+        /// Generates the Thing Description of the asset in <paramref name="request"/> from its make and model.
+        /// Failures are returned, not thrown; cancellation is thrown.
+        /// </summary>
+        public async Task<ThingDescriptionGenerationResult> GenerateThingDescriptionAsync(ThingDescriptionRequest request, IProgress<string> progress, CancellationToken cancellationToken)
+        {
+            ArgumentNullException.ThrowIfNull(request);
+
+            if (!CanGenerateThingDescription(out string reason))
+            {
+                return ThingDescriptionGenerationResult.Failed(reason);
+            }
+
+            if (Program.Drivers == null || !Program.Drivers.TryGetByUri(request.Endpoint, out IProtocolDriver driver))
+            {
+                return ThingDescriptionGenerationResult.Failed($"No driver installed for endpoint: {request.Endpoint}");
+            }
+
+            try
+            {
+                return await ThingDescriptionGenerator.GenerateAsync(request, driver, progress, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                Log.Logger.Warning(ex, "Generating the Thing Description of {AssetName} ({Product}) failed.", request.AssetName, request.Product);
+                return ThingDescriptionGenerationResult.Failed("Generating the Thing Description failed: " + ex.Message);
+            }
+        }
+
+        /// <summary>
+        /// Checks a generated (and possibly edited) Thing Description with its protocol driver and
+        /// creates its asset. Returns null on success, else the reason.
+        /// </summary>
+        public async Task<string> CreateAssetFromThingDescriptionAsync(string json)
+        {
+            UANodeManager manager = UANodeManager.Instance;
+            if (manager == null)
+            {
+                return "The OPC UA server is not running.";
+            }
+
+            try
+            {
+                JObject td = JObject.Parse(json ?? string.Empty);
+                string endpoint = td["base"]?.Type == JTokenType.String ? (string)td["base"] : null;
+                if (Program.Drivers != null && Program.Drivers.TryGetByUri(endpoint, out IProtocolDriver driver))
+                {
+                    IReadOnlyList<string> problems = ThingDescriptionNormalizer.Validate(td, driver, out _);
+                    if (problems.Count > 0)
+                    {
+                        return string.Join(" ", problems);
+                    }
+                }
+
+                ServiceResult result = await manager.CreateAssetFromThingDescriptionAsync(json).ConfigureAwait(false);
+                return ServiceResult.IsGood(result) ? null : Describe(result);
+            }
+            catch (JsonException ex)
+            {
+                return "The Thing Description is not valid JSON: " + ex.Message;
+            }
+            catch (Exception ex)
+            {
+                Log.Logger.Error(ex, "Creating an asset from a generated Thing Description failed.");
+                return ex.Message;
+            }
+        }
+
+        /// <summary>Runs DeleteAsset for the named asset; returns null on success, else the reason.</summary>
+        public async Task<string> DeleteAssetAsync(string assetName)
+        {
+            UANodeManager manager = UANodeManager.Instance;
+            if (manager == null)
+            {
+                return "The OPC UA server is not running.";
+            }
+
+            try
+            {
+                ServiceResult result = await manager.DeleteAssetByNameAsync(assetName).ConfigureAwait(false);
+                return ServiceResult.IsGood(result) ? null : Describe(result);
+            }
+            catch (Exception ex)
+            {
+                Log.Logger.Error(ex, "Deleting asset {AssetName} from the dashboard failed.", assetName);
+                return ex.Message;
+            }
+        }
+
+        private static string Describe(ServiceResult result)
+        {
+            string text = result.LocalizedText.Text;
+            string status = result.StatusCode.ToString();
+            return string.IsNullOrEmpty(text) ? status : status + " (" + text + ")";
+        }
+
+        /// <summary>
         /// Snapshot of the protocol drivers currently registered in
         /// <see cref="Program.Drivers"/>. Reads are defensive so a single
         /// misbehaving driver can never throw the page.
@@ -235,14 +400,13 @@ namespace Opc.Ua.Edge.Translator.Diagnostics
                 try
                 {
                     Type type = driver.GetType();
-                    AssemblyName assembly = type.Assembly.GetName();
 
                     drivers.Add(new ProtocolDriverInfo(
                         driver.Scheme ?? string.Empty,
                         driver.WoTBindingUri ?? string.Empty,
                         type.FullName ?? type.Name,
-                        assembly.Name ?? string.Empty,
-                        assembly.Version?.ToString() ?? string.Empty));
+                        type.Assembly.GetName().Name ?? string.Empty,
+                        AppVersion.Of(type.Assembly)));
                 }
                 catch (Exception ex)
                 {
@@ -251,6 +415,37 @@ namespace Opc.Ua.Edge.Translator.Diagnostics
             }
 
             return drivers.OrderBy(d => d.Scheme, StringComparer.OrdinalIgnoreCase).ToList();
+        }
+
+        /// <summary>
+        /// A WoT file from the settings folder for the WoT Files page's export download;
+        /// null unless <paramref name="fileName"/> is a plain *.jsonld file name that exists there.
+        /// </summary>
+        public WoTFileDownload GetWoTFileDownload(string fileName)
+        {
+            // Only a bare file name: no directory part, so nothing outside settings/ is served.
+            if (string.IsNullOrWhiteSpace(fileName)
+                || !string.Equals(Path.GetFileName(fileName), fileName, StringComparison.Ordinal)
+                || !fileName.EndsWith(".jsonld", StringComparison.OrdinalIgnoreCase))
+            {
+                return null;
+            }
+
+            string path = Path.Combine(Directory.GetCurrentDirectory(), "settings", fileName);
+            if (!File.Exists(path))
+            {
+                return null;
+            }
+
+            try
+            {
+                return new WoTFileDownload(File.ReadAllBytes(path), fileName, "application/td+json");
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                Log.Logger.Warning(ex, "Could not read WoT file {FileName} for export.", fileName);
+                return null;
+            }
         }
 
         public IReadOnlyList<WoTFileInfo> GetWoTFiles()
@@ -728,10 +923,16 @@ namespace Opc.Ua.Edge.Translator.Diagnostics
 
         private static string GetVersion()
         {
-            Assembly assembly = typeof(Program).Assembly;
-            return assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
-                ?? assembly.GetName().Version?.ToString()
-                ?? "unknown";
+            return string.IsNullOrEmpty(AppVersion.Version) ? "unknown" : AppVersion.Version;
+        }
+
+        // The build number (the CI run number, 0 for local builds), followed by the
+        // short commit hash when the build knew it.
+        private static string GetBuildNumber()
+        {
+            return string.IsNullOrEmpty(AppVersion.Commit)
+                ? AppVersion.BuildNumber
+                : AppVersion.BuildNumber + " (" + AppVersion.Commit + ")";
         }
 
         private static string Num(IFormattable value)

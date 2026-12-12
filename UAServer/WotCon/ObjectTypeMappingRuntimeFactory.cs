@@ -1,0 +1,447 @@
+namespace Opc.Ua.Edge.Translator.WotCon
+{
+    using global::Opc.Ua.WotCon.Bindings;
+    using global::Opc.Ua.WotCon.Server.Materialization;
+    using Opc.Ua.Server;
+    using Opc.Ua.Server.Fluent;
+    using System;
+    using System.Collections.Immutable;
+    using System.Threading;
+    using System.Threading.Tasks;
+    using WoTBindingCapabilityEnum = global::Opc.Ua.WotCon.WoTBindingCapabilityEnum;
+
+    /// <summary>
+    /// Rewrites WoT Connectivity 1.02 ObjectType target mappings in the binding
+    /// plans before the projection runtime wires them.
+    /// </summary>
+    /// <remarks>
+    /// In 1.02, <c>uav:mapToType</c> naming an ObjectType plus <c>uav:mapByFieldPath</c>
+    /// means "instantiate the type and map onto its child Variable". The registry reads
+    /// every field path as a structure field and would wire the target as a structure,
+    /// which fails for an Object. The mapping is rewritten into a whole-value mapping
+    /// onto the child, which <see cref="CreatingTargetVariableResolver"/> creates.
+    /// </remarks>
+    internal sealed class ObjectTypeMappingRuntimeFactory : IWotProjectionBindingRuntimeFactory
+    {
+        private readonly IWotProjectionBindingRuntimeFactory _inner;
+
+        private readonly CreatingTargetVariableResolver _resolver;
+
+        private readonly ThingDescriptionCache _thingDescriptions;
+
+        private readonly Func<string, string> _thingIdOf;
+
+        /// <param name="thingDescriptions">
+        /// Told which registry resource each wired form belongs to, so the executor
+        /// can give drivers that resource's Thing Description.
+        /// </param>
+        /// <param name="thingIdOf">
+        /// Returns the Thing id of a registry resource Xid. Used when the resource's Thing
+        /// Description is not cached yet, as for a Thing materialized while it is upserted.
+        /// </param>
+        public ObjectTypeMappingRuntimeFactory(IWotProjectionBindingRuntimeFactory inner, CreatingTargetVariableResolver resolver, ThingDescriptionCache thingDescriptions = null, Func<string, string> thingIdOf = null)
+        {
+            _inner = inner ?? throw new ArgumentNullException(nameof(inner));
+            _resolver = resolver ?? throw new ArgumentNullException(nameof(resolver));
+            _thingDescriptions = thingDescriptions;
+            _thingIdOf = thingIdOf;
+        }
+
+        public async ValueTask<IAsyncDisposable> CreateAsync(INodeManagerBuilder builder, ArrayOf<WotBindingPlan> bindingPlans, CancellationToken cancellationToken = default)
+        {
+            MarkRegistryThings(builder);
+
+            WotBindingPlan[] rewritten = new WotBindingPlan[bindingPlans.Count];
+            for (int i = 0; i < bindingPlans.Count; i++)
+            {
+                await PlaceMappedTargetsAsync(builder, bindingPlans[i], cancellationToken).ConfigureAwait(false);
+                ShapeArrayProperties(builder, bindingPlans[i]);
+                rewritten[i] = Rewrite(bindingPlans[i]);
+                RecordResource(rewritten[i]);
+            }
+
+            return await _inner.CreateAsync(builder, new ArrayOf<WotBindingPlan>(rewritten), cancellationToken).ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// A property with a <c>uav:mapToNodeId</c> is served by its mapping target, so the
+        /// target is created below the Thing that owns the property (not in the Objects
+        /// folder), and the property's own projected Variable - which would never receive a
+        /// value - is removed, leaving one node per mapped value under the asset.
+        /// </summary>
+        private async Task PlaceMappedTargetsAsync(INodeManagerBuilder builder, WotBindingPlan plan, CancellationToken cancellationToken)
+        {
+            if (plan == null || plan.IsDeclarationContext || plan.CompiledForms.IsDefaultOrEmpty
+                || builder.NodeManager is not AsyncCustomNodeManager manager)
+            {
+                return;
+            }
+
+            // The registry projects each property as a Variable named after it, below the
+            // Thing's Object. One projection can hold several Things with properties of the
+            // same name, so only this plan's Thing is indexed: the projection encodes the
+            // Thing id in the Object's NodeId. Without a known Thing nothing is touched.
+            string thingObjectPrefix = ThingObjectPrefix(plan.ResourceXid);
+            if (thingObjectPrefix == null)
+            {
+                return;
+            }
+
+            var projectedProperties = new System.Collections.Generic.Dictionary<string, BaseVariableState>(StringComparer.Ordinal);
+            foreach (NodeState node in PredefinedNodes(manager))
+            {
+                if (node is BaseVariableState variable && variable.Parent is BaseObjectState owner
+                    && owner.NodeId.TryGetValue(out string ownerId)
+                    && ownerId.StartsWith(thingObjectPrefix, StringComparison.Ordinal)
+                    && !variable.BrowseName.IsNull)
+                {
+                    projectedProperties.TryAdd(variable.BrowseName.Name, variable);
+                }
+            }
+
+            var removed = new System.Collections.Generic.HashSet<NodeId>();
+            foreach (WotCompiledForm form in plan.CompiledForms)
+            {
+                WotTargetMappingDescriptor mapping = form?.TargetMapping;
+                if (mapping == null || mapping.IsEmpty || string.IsNullOrWhiteSpace(mapping.TargetNodeId)
+                    || form.AffordanceKind != WotAffordanceKind.Property
+                    || !projectedProperties.TryGetValue(form.AffordanceName, out BaseVariableState projected))
+                {
+                    continue;
+                }
+
+                // A property mapped onto itself (the default) keeps its projected Variable.
+                if (projected.NodeId == ToNodeId(builder, mapping.TargetNodeId))
+                {
+                    continue;
+                }
+
+                NodeId owner = projected.Parent?.NodeId ?? NodeId.Null;
+                if (owner.IsNull)
+                {
+                    continue;
+                }
+
+                _resolver.Parents[mapping.TargetNodeId] = owner;
+                // An ObjectType mapping is rewritten to a child target; record its parent too.
+                string rewrittenTarget = _resolver.RewriteObjectTypeMapping(mapping).TargetNodeId;
+                if (!string.Equals(rewrittenTarget, mapping.TargetNodeId, StringComparison.Ordinal))
+                {
+                    _resolver.Parents[rewrittenTarget] = owner;
+                }
+
+                if (removed.Add(projected.NodeId))
+                {
+                    await manager.DeleteNodeAsync(manager.SystemContext, projected.NodeId, cancellationToken).ConfigureAwait(false);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Returns the start of the string identifier the registry gives the Object it
+        /// projects for the Thing <paramref name="resourceXid"/> describes:
+        /// <c>/nsu=&lt;id&gt;;</c>, with the Thing id URI-escaped. The rest is derived from the
+        /// title, so only the Thing id is matched. Returns <c>null</c> when the Thing is unknown.
+        /// </summary>
+        private string ThingObjectPrefix(string resourceXid)
+        {
+            Models.ThingDescription td = _thingDescriptions?.GetOrCreate(resourceXid, string.Empty);
+            string thingId = string.IsNullOrEmpty(td?.Id) ? _thingIdOf?.Invoke(resourceXid) : td.Id;
+            if (string.IsNullOrEmpty(thingId))
+            {
+                return null;
+            }
+
+            return "/nsu=" + Uri.EscapeDataString(thingId) + ";";
+        }
+
+        /// <summary>
+        /// Suffix that tells the Thing projected from the registry apart from the asset of
+        /// the same name that the WoT asset connection management node manager creates.
+        /// </summary>
+        internal const string RegistryThingSuffix = " [xRegistry]";
+
+        /// <summary>
+        /// Marks every Thing projected into this node manager, mapped or not: the projection
+        /// encodes the Thing id in the Object's NodeId as <c>/nsu=&lt;id&gt;;...</c>.
+        /// </summary>
+        private static void MarkRegistryThings(INodeManagerBuilder builder)
+        {
+            if (builder.NodeManager is not AsyncCustomNodeManager manager)
+            {
+                return;
+            }
+
+            foreach (NodeState node in PredefinedNodes(manager))
+            {
+                if (node is BaseObjectState thing && node.NodeId.TryGetValue(out string id)
+                    && id.StartsWith("/nsu=", StringComparison.Ordinal))
+                {
+                    MarkAsRegistryThing(thing);
+                }
+            }
+        }
+
+        private static void MarkAsRegistryThing(BaseObjectState thing)
+        {
+            string text = thing.DisplayName.Text ?? thing.BrowseName.Name;
+            if (string.IsNullOrEmpty(text) || text.EndsWith(RegistryThingSuffix, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            thing.DisplayName = new LocalizedText(thing.DisplayName.Locale, text + RegistryThingSuffix);
+        }
+
+        /// <summary>
+        /// The registry projects every property as a scalar Variable. A property whose
+        /// data schema is an <c>array</c> holds a whole array, so its Variable is made
+        /// one-dimensional (of the <c>items</c> type, sized by <c>maxItems</c>) before the
+        /// runtime wires it; otherwise writes of the array are rejected as type mismatches.
+        /// </summary>
+        private void ShapeArrayProperties(INodeManagerBuilder builder, WotBindingPlan plan)
+        {
+            if (plan == null || plan.IsDeclarationContext || plan.CompiledForms.IsDefaultOrEmpty
+                || builder.NodeManager is not AsyncCustomNodeManager manager)
+            {
+                return;
+            }
+
+            Models.ThingDescription td = _thingDescriptions?.GetOrCreate(plan.ResourceXid, string.Empty);
+            if (td?.Properties == null)
+            {
+                return;
+            }
+
+            var shaped = new System.Collections.Generic.HashSet<string>(StringComparer.Ordinal);
+            foreach (WotCompiledForm form in plan.CompiledForms)
+            {
+                if (form?.AffordanceKind != WotAffordanceKind.Property
+                    || !td.Properties.TryGetValue(form.AffordanceName, out Models.Property property)
+                    || property.Type != Models.TypeEnum.Array
+                    || !shaped.Add(form.AffordanceName))
+                {
+                    continue;
+                }
+
+                foreach (NodeState node in PredefinedNodes(manager))
+                {
+                    if (node is BaseVariableState variable && IsTarget(builder, variable, form))
+                    {
+                        NodeId structureType = StructureElementType(builder, form, property);
+                        variable.DataType = structureType.IsNull ? ElementDataType(property.Items?.Type) : structureType;
+                        variable.ValueRank = ValueRanks.OneDimension;
+                        variable.ArrayDimensions = property.MaxItems is int length && length > 0
+                            ? new ArrayOf<uint>(new[] { (uint)length })
+                            : default;
+                    }
+                }
+            }
+        }
+
+        /// <summary>
+        /// True when <paramref name="variable"/> is the one <paramref name="form"/> feeds:
+        /// its authored <c>uav:mapToNodeId</c> target, which the import maps every
+        /// property to.
+        /// </summary>
+        private static bool IsTarget(INodeManagerBuilder builder, BaseVariableState variable, WotCompiledForm form)
+        {
+            string target = form.TargetMapping?.TargetNodeId;
+            if (string.IsNullOrWhiteSpace(target))
+            {
+                return false;
+            }
+
+            try
+            {
+                return variable.NodeId == ExpandedNodeId.ToNodeId(ExpandedNodeId.Parse(target, builder.Context.NamespaceUris), builder.Context.NamespaceUris);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException and not OutOfMemoryException)
+            {
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// The structure DataType of an array of structures: the mapping's
+        /// <c>uav:mapToType</c>, or <see cref="NodeId.Null"/> when the elements are not structures or no type is mapped.
+        /// </summary>
+        private static NodeId StructureElementType(INodeManagerBuilder builder, WotCompiledForm form, Models.Property property)
+        {
+            string typeId = form.TargetMapping?.TargetTypeNodeId;
+            if (property.Items?.Type != Models.TypeEnum.Object || string.IsNullOrWhiteSpace(typeId))
+            {
+                return NodeId.Null;
+            }
+
+            try
+            {
+                return ExpandedNodeId.ToNodeId(ExpandedNodeId.Parse(typeId, builder.Context.NamespaceUris), builder.Context.NamespaceUris);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException and not OutOfMemoryException)
+            {
+                return NodeId.Null;
+            }
+        }
+
+        private static NodeId ElementDataType(Models.TypeEnum? itemType)
+        {
+            return itemType switch
+            {
+                Models.TypeEnum.Boolean => DataTypeIds.Boolean,
+                Models.TypeEnum.Integer => DataTypeIds.Integer,
+                Models.TypeEnum.Number => DataTypeIds.Number,
+                Models.TypeEnum.String => DataTypeIds.String,
+                _ => DataTypeIds.BaseDataType
+            };
+        }
+
+        private static System.Collections.Generic.IEnumerable<NodeState> PredefinedNodes(AsyncCustomNodeManager manager)
+        {
+            if (typeof(AsyncCustomNodeManager).GetProperty("PredefinedNodes", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public)?.GetValue(manager)
+                is not System.Collections.IEnumerable entries)
+            {
+                yield break;
+            }
+
+            foreach (object entry in entries)
+            {
+                NodeState node = entry as NodeState ?? entry.GetType().GetProperty("Value")?.GetValue(entry) as NodeState;
+                if (node != null)
+                {
+                    yield return node;
+                }
+            }
+        }
+
+        private static NodeId ToNodeId(INodeManagerBuilder builder, string text)
+        {
+            if (string.IsNullOrWhiteSpace(text))
+            {
+                return NodeId.Null;
+            }
+
+            try
+            {
+                return ExpandedNodeId.ToNodeId(ExpandedNodeId.Parse(text), builder.Context.NamespaceUris);
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                return NodeId.Null;
+            }
+        }
+
+        /// <summary>
+        /// Records the plan's registry resource against each of its final compiled forms;
+        /// the runtime opens channels with exactly these instances.
+        /// </summary>
+        private void RecordResource(WotBindingPlan plan)
+        {
+            if (_thingDescriptions == null || plan == null || plan.CompiledForms.IsDefaultOrEmpty)
+            {
+                return;
+            }
+
+            foreach (WotCompiledForm form in plan.CompiledForms)
+            {
+                _thingDescriptions.SetResource(form, plan.ResourceXid);
+            }
+        }
+
+        private WotBindingPlan Rewrite(WotBindingPlan plan)
+        {
+            if (plan == null || plan.CompiledForms.IsDefaultOrEmpty)
+            {
+                return plan;
+            }
+
+            bool changed = false;
+            ImmutableArray<WotCompiledForm>.Builder forms = ImmutableArray.CreateBuilder<WotCompiledForm>(plan.CompiledForms.Length);
+            foreach (WotCompiledForm form in plan.CompiledForms)
+            {
+                WotCompiledForm result = form;
+
+                WotTargetMappingDescriptor mapping = _resolver.RewriteObjectTypeMapping(form.TargetMapping);
+                if (!ReferenceEquals(mapping, form.TargetMapping))
+                {
+                    result = result.WithTargetMapping(mapping);
+                }
+
+                if (IsObserveSharingReadForm(plan, form))
+                {
+                    result = WithJsonPointer(result, form.JsonPointer + ObservePointerSuffix);
+                }
+
+                changed |= !ReferenceEquals(result, form);
+                forms.Add(result);
+            }
+
+            if (!changed)
+            {
+                return plan;
+            }
+
+            return new WotBindingPlan(plan.ResourceXid, plan.Capabilities, forms.MoveToImmutable(), plan.UnsupportedForms, plan.Diagnostics)
+                .WithProjectedAffordances(plan.ProjectedAffordances)
+                .WithDeclarationContext(plan.IsDeclarationContext);
+        }
+
+        private const string ObservePointerSuffix = "/op";
+
+        /// <summary>
+        /// Whether <paramref name="form"/> is the <c>observeproperty</c> half of a driver
+        /// form that also serves <c>readproperty</c>, which is how most Thing Descriptions
+        /// author an observable property.
+        /// </summary>
+        /// <remarks>
+        /// The registry treats an observe form that shares its authored form (JSON
+        /// Pointer) with the read form as served by the read handler and wires no
+        /// observation for it. Driver reads only run on demand, and the projection's
+        /// monitored items are not sampled, so a subscriber got the initial value and no
+        /// update after it. A distinct pointer makes the registry wire the observe form,
+        /// whose driver channel polls the asset and pushes each value to subscribers.
+        /// </remarks>
+        private static bool IsObserveSharingReadForm(WotBindingPlan plan, WotCompiledForm form)
+        {
+            if (form.Operation != WoTBindingCapabilityEnum.ObserveProperty
+                || !Equals(form.Binding, DriverWotBinder.BinderIdentity)
+                || string.IsNullOrEmpty(form.JsonPointer))
+            {
+                return false;
+            }
+
+            foreach (WotCompiledForm other in plan.CompiledForms)
+            {
+                if (other.Operation == WoTBindingCapabilityEnum.ReadProperty
+                    && other.AffordanceKind == form.AffordanceKind
+                    && string.Equals(other.AffordanceName, form.AffordanceName, StringComparison.Ordinal)
+                    && string.Equals(other.JsonPointer, form.JsonPointer, StringComparison.Ordinal))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private static WotCompiledForm WithJsonPointer(WotCompiledForm form, string jsonPointer)
+        {
+            return new WotCompiledForm(
+                form.Binding,
+                form.AffordanceKind,
+                form.AffordanceName,
+                jsonPointer,
+                form.Operation,
+                form.OpToken,
+                form.Endpoint,
+                form.Addressing,
+                form.OperationInfo,
+                form.Payload,
+                form.Security,
+                form.IsExecutable,
+                form.TargetMapping,
+                form.EventSelection,
+                form.SecurityFloor);
+        }
+    }
+}

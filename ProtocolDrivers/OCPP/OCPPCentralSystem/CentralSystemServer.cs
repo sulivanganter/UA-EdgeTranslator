@@ -7,13 +7,22 @@ namespace OCPPCentralSystem
     using Microsoft.Extensions.DependencyInjection;
     using Opc.Ua.Edge.Translator;
     using System;
+    using System.Security.Cryptography.X509Certificates;
     using System.Threading.Tasks;
 
     public static class CentralSystemServer
     {
         public static async Task RunServerAsync()
         {
+            // The driver is loaded before the OPC UA server starts, but the TLS certificate
+            // below is the OPC UA application certificate.
+            await Program.ServerStarted.ConfigureAwait(false);
+
             bool secureComms = string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DISABLE_TLS"));
+            X509Certificate2 serverCertificate = secureComms
+                ? await TlsServerCertificates.GetApplicationCertificateAsync(Program.App.ApplicationConfiguration).ConfigureAwait(false)
+                : null;
+
             var builder = WebApplication.CreateBuilder();
             builder.Services.AddSingleton<OCPPStartup>();
 
@@ -27,6 +36,7 @@ namespace OCPPCentralSystem
                         config.ConfigureHttpsDefaults(https => ConfigureHttpsSettings(
                             secureComms,
                             builder.Services.BuildServiceProvider().GetService<OCPPClientCertificateValidatorService>(),
+                            serverCertificate,
                             https));
                     }
                 });
@@ -51,9 +61,10 @@ namespace OCPPCentralSystem
 
         internal static void ConfigureHttpsSettings(bool secureComms,
                                                     OCPPClientCertificateValidatorService clientCertificateValidatorService,
+                                                    X509Certificate2 serverCertificate,
                                                     HttpsConnectionAdapterOptions https)
         {
-            https.ServerCertificate = Program.App.ApplicationConfiguration.SecurityConfiguration.ApplicationCertificate.Certificate;
+            https.ServerCertificate = serverCertificate;
 
             if (secureComms)
             {

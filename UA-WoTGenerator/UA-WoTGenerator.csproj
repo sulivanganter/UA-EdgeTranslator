@@ -2,9 +2,19 @@
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFrameworks>net10.0;net48</TargetFrameworks>
+    <TargetFrameworks>net11.0;net48</TargetFrameworks>
     <Platforms>x64</Platforms>
     <PlatformTarget>x64</PlatformTarget>
+    <LangVersion>8.0</LangVersion>
+  </PropertyGroup>
+
+  <!--
+    net48 is required by TIA Portal Openness. OPCFoundation.NetStandard.Opc.Ua.Core
+    pulls in Microsoft.Extensions.* 10.x transitively, which warns on every
+    .NET Framework target although its netstandard2.0 assets work there.
+  -->
+  <PropertyGroup Condition="'$(TargetFramework)' == 'net48'">
+    <SuppressTfmSupportBuildWarnings>true</SuppressTfmSupportBuildWarnings>
   </PropertyGroup>
 
   <!--
@@ -108,7 +118,7 @@
   </ItemGroup>
 
   <!--
-    The model required by this tool live in the net10 production projects. We link them in
+    The model required by this tool live in the net11 production projects. We link them in
     by file so this tool can target net8.0-windows independently.
   -->
   <ItemGroup>
@@ -116,10 +126,17 @@
     <Compile Include="..\ProtocolDrivers\ModbusTCP\ModbusProtocolBinding.cs" Link="Models\ModbusProtocolBinding.cs" />
     <Compile Include="..\ProtocolDrivers\Rockwell\EIPProtocolBinding.cs" Link="Models\EIPProtocolBinding.cs" />
     <Compile Include="..\ProtocolDrivers\Siemens\S7ProtocolBinding.cs" Link="Models\S7ProtocolBinding.cs" />
+    <Compile Include="..\ProtocolDrivers\Beckhoff\AdsProtocolBinding.cs" Link="Models\AdsProtocolBinding.cs" />
+    <Compile Include="..\ProtocolDrivers\Beckhoff\AdsTypeMapping.cs" Link="Models\AdsTypeMapping.cs" />
+    <Compile Include="..\ProtocolDrivers\Beckhoff\AdsStructureDefinition.cs" Link="Models\AdsStructureDefinition.cs" />
+    <Compile Include="..\ProtocolDrivers\Beckhoff\AdsDataTypeInfo.cs" Link="Models\AdsDataTypeInfo.cs" />
+    <Compile Include="..\ProtocolDrivers\Mitsubishi\McProtocolBinding.cs" Link="Models\McProtocolBinding.cs" />
+    <Compile Include="..\ProtocolDrivers\Mitsubishi\McStructureDefinition.cs" Link="Models\McStructureDefinition.cs" />
   </ItemGroup>
 
   <ItemGroup>
     <None Remove="AMLSimpleExample.aml" />
+    <None Remove="GX_Works3_Sample_Labels.csv" />
     <None Remove="Rockwell_Sample_Tags.csv" />
     <None Remove="Simple PLC.tmc" />
     <None Remove="Station.NodeSet2.xml" />
@@ -127,6 +144,9 @@
 
   <ItemGroup>
     <Content Include="AMLSimpleExample.aml">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="GX_Works3_Sample_Labels.csv">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
     <Content Include="Rockwell_Sample_Tags.csv">
@@ -143,7 +163,7 @@
   <ItemGroup>
     <PackageReference Include="Aml.Engine" Condition="'$(TargetFramework)' != 'net48'" />
     <PackageReference Include="Newtonsoft.Json" />
-    <PackageReference Include="OPCFoundation.NetStandard.Opc.Ua" />
+    <PackageReference Include="OPCFoundation.NetStandard.Opc.Ua.Core" />
   </ItemGroup>
 
   <!-- Define AML_ENGINE on TFMs where the Aml.Engine NuGet is supported (i.e. not net48). -->

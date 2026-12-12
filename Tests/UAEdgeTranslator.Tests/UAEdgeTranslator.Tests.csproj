@@ -2,12 +2,12 @@
 
   <!--
     UA Edge Translator unit / contract test project.
-    Targets net10.0 to match the bulk of the protocol drivers and runs on
+    Targets net11.0 to match the bulk of the protocol drivers and runs on
     Linux and Windows in CI. Test packages are pinned in
     Directory.Packages.props (Central Package Management).
   -->
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>net11.0</TargetFramework>
     <Platforms>x64</Platforms>
     <PlatformTarget>x64</PlatformTarget>
     <IsPackable>false</IsPackable>
@@ -19,11 +19,48 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\UAServer\UAEdgeTranslator.csproj" />
+    <ProjectReference Include="..\..\ProjectionSuggestions\ProjectionSuggestions.csproj" />
     <ProjectReference Include="..\..\ProtocolDrivers\Mock\Mock.csproj" />
+    <!--
+      Every protocol driver is referenced so it is instrumented for code
+      coverage and exercised by the shared ProtocolDriverContractTests suite.
+      Without these the drivers are absent from the coverage denominator
+      entirely, which silently overstates repo-wide coverage.
+    -->
+    <ProjectReference Include="..\..\ProtocolDrivers\BACNet\BACNetDriver.csproj" />
+    <ProjectReference Include="..\..\ProtocolDrivers\Beckhoff\Beckhoff.csproj" />
+    <ProjectReference Include="..\..\ProtocolDrivers\HTTPClient\HTTPClient.csproj" />
+    <ProjectReference Include="..\..\ProtocolDrivers\IEC61850\IEC61850.csproj" />
+    <ProjectReference Include="..\..\ProtocolDrivers\KNX\KNX.csproj" />
+    <ProjectReference Include="..\..\ProtocolDrivers\LoRaWAN\LoRaWAN.csproj" />
+    <ProjectReference Include="..\..\ProtocolDrivers\Matter\Matter.csproj" />
+    <ProjectReference Include="..\..\ProtocolDrivers\Mitsubishi\Mitsubishi.csproj" />
+    <ProjectReference Include="..\..\ProtocolDrivers\ModbusRTU\ModbusRTU.csproj" />
     <ProjectReference Include="..\..\ProtocolDrivers\ModbusTCP\ModbusTCP.csproj" />
+    <ProjectReference Include="..\..\ProtocolDrivers\OCPP\OCPP.csproj" />
+    <ProjectReference Include="..\..\ProtocolDrivers\OPCUA\OPCUA.csproj" />
+    <ProjectReference Include="..\..\ProtocolDrivers\AvevaPI\PIClient.csproj" />
+    <ProjectReference Include="..\..\ProtocolDrivers\Redfish\Redfish.csproj" />
+    <ProjectReference Include="..\..\ProtocolDrivers\Rockwell\Rockwell.csproj" />
+    <ProjectReference Include="..\..\ProtocolDrivers\Siemens\Siemens.csproj" />
+  </ItemGroup>
+
+  <!--
+    NOT referenced: OPCDA, OPCAE and OPCHDA. They target net11.0-windows (they
+    wrap OPC Classic COM interop), and a net11.0 project cannot reference a
+    net11.0-windows one regardless of the host OS (NU1201) — an OS condition
+    is not sufficient. Covering them would require multi-targeting this
+    project to net11.0;net11.0-windows, which doubles the runtime of the
+    entire suite for three drivers. Their COM-free binding logic (URIs, Forms,
+    type, quality, event and history mapping) is shared source in
+    ProtocolDrivers\OPCClassic and is linked in below, so it is tested here.
+  -->
+  <ItemGroup>
+    <Compile Include="..\..\ProtocolDrivers\OPCClassic\*.cs" Link="OPCClassic\%(Filename)%(Extension)" />
   </ItemGroup>
 
   <ItemGroup>
+    <PackageReference Include="Newtonsoft.Json" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" />
     <PackageReference Include="xunit" />
     <PackageReference Include="xunit.runner.visualstudio">
@@ -34,6 +71,41 @@
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
       <PrivateAssets>all</PrivateAssets>
     </PackageReference>
+    <PackageReference Include="bunit" />
+  </ItemGroup>
+
+  <!-- The Rockwell CSV importer of UA-WoTGenerator is linked in so its output can be checked
+       against the EtherNet/IP binding; the tool itself is an exe and is not referenced. -->
+  <ItemGroup>
+    <Compile Include="..\..\UA-WoTGenerator\RockwellCsvImporter.cs" Link="WoTGenerator\RockwellCsvImporter.cs" />
+    <Compile Include="..\..\UA-WoTGenerator\GxWorks3LabelImporter.cs" Link="WoTGenerator\GxWorks3LabelImporter.cs" />
+    <None Include="..\..\UA-WoTGenerator\GX_Works3_Sample_Labels.csv" Link="TestData\GX_Works3_Sample_Labels.csv">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <None Include="..\..\UA-WoTGenerator\Rockwell_Sample_Tags.csv" Link="TestData\Rockwell_Sample_Tags.csv">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+  </ItemGroup>
+
+  <!-- The Siemens sample Thing Description is checked against the S7Comm binding. -->
+  <ItemGroup>
+    <None Include="..\..\Samples\Siemens_S7_PLC.td.jsonld" Link="TestData\Siemens_S7_PLC.td.jsonld">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+  </ItemGroup>
+
+  <!-- The KNX sample Thing Description is checked against the KNX binding. -->
+  <ItemGroup>
+    <None Include="..\..\Samples\KNX_Building.td.jsonld" Link="TestData\KNX_Building.td.jsonld">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+  </ItemGroup>
+
+  <!-- The hand-mapped PAC4200 sample is what suggesting projections should reproduce. -->
+  <ItemGroup>
+    <None Include="..\..\Samples\pac4200.td.jsonld" Link="TestData\pac4200.td.jsonld">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
   </ItemGroup>
 
 </Project>

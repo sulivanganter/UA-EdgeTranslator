@@ -8,6 +8,8 @@
     using System.Collections.Generic;
     using System.IO;
     using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 
     public class FileManager : IDisposable
     {
@@ -62,7 +64,7 @@
             _file.Write.OnCall = new WriteMethodStateMethodCallHandler(OnWrite);
             _file.GetPosition.OnCall = new GetPositionMethodStateMethodCallHandler(OnGetPosition);
             _file.SetPosition.OnCall = new SetPositionMethodStateMethodCallHandler(OnSetPosition);
-            _file.Close.OnCall = new CloseMethodStateMethodCallHandler(OnCloseAndUpdate);
+            _file.Close.OnCallAsync = OnCloseAsync;
             _file.Close.DisplayName = new Opc.Ua.LocalizedText("CloseAndUpdate");
             ushort WoTConNamespaceIndex = (ushort)_nodeManager.Server.NamespaceUris.GetIndex(_cWotCon);
             _file.Close.BrowseName = new QualifiedName("CloseAndUpdate", WoTConNamespaceIndex);
@@ -86,7 +88,7 @@
         {
             if (context is ServerSystemContext serverContext)
             {
-                return serverContext.SessionId;
+                return serverContext.SessionId ?? NodeId.Null;
             }
 
             return NodeId.Null;
@@ -106,6 +108,14 @@
                 uint fileHandle = ++_nextHandle;
                 _handles.Add(fileHandle, handle);
             }
+        }
+
+        // Callers hold the _handles lock. Clearing the change masks is what
+        // notifies monitored items; setting the value alone does not.
+        private void UpdateOpenCount()
+        {
+            _file.OpenCount.Value = (ushort)_handles.Count;
+            _file.OpenCount.ClearChangeMasks(_nodeManager?.SystemContext, false);
         }
 
         private Handle Find(ISystemContext _context, uint fileHandle)
@@ -140,6 +150,18 @@
                 return StatusCodes.BadNotSupported;
             }
 
+            // A writable handle takes the single write lock, so it must be authorized
+            // before it is granted: authorizing only at Write/Close would let any client
+            // hold the lock and keep legitimate management clients from writing.
+            if (mode == 6)
+            {
+                ServiceResult authorized = WotCon.AssetManagementAuthorization.Authorize(_context, "WoTFile.Open", mutates: true);
+                if (ServiceResult.IsBad(authorized))
+                {
+                    return authorized;
+                }
+            }
+
             lock (_handles)
             {
                 if (_handles.Count >= 10)
@@ -168,7 +190,7 @@
                 {
                     fileHandle = ++_nextHandle;
                     _handles.Add(fileHandle, handle);
-                    _file.OpenCount.Value = (ushort)_handles.Count;
+                    UpdateOpenCount();
                 }
             }
 
@@ -205,7 +227,7 @@
         NodeId _objectId,
         uint fileHandle,
         int length,
-        ref byte[] data)
+        ref ByteString data)
         {
             lock (_handles)
             {
@@ -220,17 +242,17 @@
                 {
                     byte[] buffer = new byte[length];
                     int bytesRead = handle.Stream.Read(buffer, 0, length);
-                    
+
                     // Return only the bytes actually read
                     if (bytesRead < length)
                     {
                         Array.Resize(ref buffer, bytesRead);
                     }
-                    data = buffer;
+                    data = (ByteString)buffer;
                 }
                 else
                 {
-                    data = new byte[0];
+                    data = (ByteString)Array.Empty<byte>();
                 }
             }
 
@@ -242,8 +264,14 @@
             MethodState _method,
             NodeId _objectId,
             uint fileHandle,
-            byte[] data)
+            ByteString data)
         {
+            ServiceResult authorized = WotCon.AssetManagementAuthorization.Authorize(_context, "WoTFile.Write", mutates: true);
+            if (ServiceResult.IsBad(authorized))
+            {
+                return authorized;
+            }
+
             lock (_handles)
             {
                 Handle handle = Find(_context, fileHandle);
@@ -253,7 +281,7 @@
                     return StatusCodes.BadInvalidState;
                 }
 
-                if (data != null && data.Length > 0)
+                if (!data.IsNull && data.Length > 0)
                 {
                     // enforce a per-handle upload cap to prevent unbounded
                     // memory growth via repeated chunked Write() calls.
@@ -261,21 +289,67 @@
                     if (projected > _maxFileBytes)
                     {
                         Log.Logger.Warning("Rejecting WoT file upload: size {Projected} exceeds configured cap {Cap} bytes.", projected, _maxFileBytes);
-                        return new ServiceResult(StatusCodes.BadOutOfMemory, $"Upload exceeds maximum allowed size of {_maxFileBytes} bytes.");
+                        return new ServiceResult(StatusCodes.BadOutOfMemory, new Opc.Ua.LocalizedText($"Upload exceeds maximum allowed size of {_maxFileBytes} bytes."));
                     }
 
-                    handle.Stream.Write(data, 0, data.Length);
+                    handle.Stream.Write(data.Span);
                 }
             }
 
             return StatusCodes.Good;
         }
 
-        private ServiceResult OnCloseAndUpdate(
+        private async ValueTask<CloseMethodStateResult> OnCloseAsync(
+            ISystemContext context,
+            MethodState method,
+            NodeId objectId,
+            uint fileHandle,
+            CancellationToken cancellationToken)
+        {
+            // Only closing a writable handle updates assets. A read handle has nothing to
+            // apply, so it is simply released - without authorization, so any client can
+            // always release its own read handle.
+            bool writing;
+            lock (_handles)
+            {
+                if (!_handles.TryGetValue(fileHandle, out Handle open))
+                {
+                    return new CloseMethodStateResult { ServiceResult = StatusCodes.BadInvalidArgument };
+                }
+
+                if (open.SessionId != GetSessionId(context))
+                {
+                    return new CloseMethodStateResult { ServiceResult = StatusCodes.BadUserAccessDenied };
+                }
+
+                writing = open.Writing;
+                if (!writing)
+                {
+                    _handles.Remove(fileHandle);
+                    UpdateOpenCount();
+                    open.Stream.Dispose();
+                    return new CloseMethodStateResult { ServiceResult = ServiceResult.Good };
+                }
+            }
+
+            ServiceResult authorized = WotCon.AssetManagementAuthorization.Authorize(context, "CloseAndUpdate", mutates: true);
+            if (ServiceResult.IsBad(authorized))
+            {
+                return new CloseMethodStateResult { ServiceResult = authorized };
+            }
+
+            return new CloseMethodStateResult
+            {
+                ServiceResult = await OnCloseAndUpdateAsync(context, method, objectId, fileHandle, cancellationToken).ConfigureAwait(false)
+            };
+        }
+
+        private async ValueTask<ServiceResult> OnCloseAndUpdateAsync(
             ISystemContext _context,
             MethodState _method,
             NodeId _objectId,
-            uint fileHandle)
+            uint fileHandle,
+            CancellationToken cancellationToken)
         {
             Handle handle;
 
@@ -291,9 +365,14 @@
                     return StatusCodes.BadUserAccessDenied;
                 }
 
-                _writing = false;
+                // Only the writer releases the write lock; closing a read handle must not.
+                if (handle.Writing)
+                {
+                    _writing = false;
+                }
+
                 _handles.Remove(fileHandle);
-                _file.OpenCount.Value = (ushort)_handles.Count;
+                UpdateOpenCount();
             }
 
             try
@@ -335,9 +414,7 @@
                         contents = File.ReadAllText(fallbackPath);
                     }
 
-                    // OPC UA FileType Close callback is synchronous by contract; bridge through AsyncBridge
-                    // so we never block on a captured SynchronizationContext during onboarding.
-                    AsyncBridge.RunSync(() => _nodeManager.OnboardAssetFromWoTFileAsync(_file.Parent, contents));
+                    await _nodeManager.OnboardAssetFromWoTFileAsync(_file.Parent, contents).ConfigureAwait(false);
 
                     _nodeManager.RaiseModelChangedEvent(_file.Parent.NodeId, ModelChangeStructureVerbMask.NodeAdded);
 
