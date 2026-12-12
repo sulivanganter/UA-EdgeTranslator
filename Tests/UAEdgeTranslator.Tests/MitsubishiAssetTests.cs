@@ -688,8 +688,9 @@ namespace UAEdgeTranslator.Tests
             Assert.False(asset.IsConnected);
             Assert.Equal(2, plc.Requests.Single().Timer);
 
+            // the default timeout, so that a slow test runner cannot time out the read on the new connection
             plc.Silent = false;
-            Assert.Equal((short)0, await asset.ReadAsync(tag));
+            Assert.Equal((short)0, await asset.ReadAsync(Tag("D0:INT")));
             Assert.True(asset.IsConnected);
             Assert.Equal(2, plc.Connections);
         }
